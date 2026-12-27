@@ -17,6 +17,7 @@ import com.jarvisfriday.app.data.TodoStore
 import com.jarvisfriday.app.model.CommandResult
 import com.jarvisfriday.app.model.PendingConfirmation
 import com.jarvisfriday.app.model.Persona
+import com.jarvisfriday.app.voice.PersonaSwitchDetector
 import com.jarvisfriday.app.voice.StopPhraseDetector
 import java.util.Locale
 
@@ -115,21 +116,18 @@ class CommandProcessor(
             )
         }
 
-        // 5. Persona switching
-        if (lower.contains("friday ban") || lower.contains("switch to friday") || lower.contains("female mode") || lower.contains("girl mode") || lower.contains("फ्राइडे बन")) {
-            prefs.activePersona = Persona.FRIDAY
+        // 5. Persona switching (Hindi/Hinglish & English)
+        PersonaSwitchDetector.detect(text)?.let { targetPersona ->
+            prefs.activePersona = targetPersona
+            val reply = if (targetPersona == Persona.FRIDAY) {
+                "Hey! Ab main FRIDAY bol rahi hoon. Batao kya baat karni hai?"
+            } else {
+                "Yo! JARVIS reporting for duty. Bolo kya kaam hai?"
+            }
             return CommandResult(
                 handled = true,
-                reply = "Hey! Ab main FRIDAY bol rahi hoon. Batao kya baat karni hai?",
-                personaOverride = Persona.FRIDAY
-            )
-        }
-        if (lower.contains("jarvis ban") || lower.contains("switch to jarvis") || lower.contains("male mode") || lower.contains("boy mode") || lower.contains("जार्विस बन")) {
-            prefs.activePersona = Persona.JARVIS
-            return CommandResult(
-                handled = true,
-                reply = "Yo! JARVIS reporting for duty. Bolo kya kaam hai?",
-                personaOverride = Persona.JARVIS
+                reply = reply,
+                personaOverride = targetPersona
             )
         }
 
@@ -376,7 +374,13 @@ class CommandProcessor(
     private fun handleAccessibilityCommand(raw: String, lower: String): CommandResult? {
         val acc = JarvisAccessibilityService.instance
 
-        if (lower.contains("read screen") || lower.contains("screen padho") || lower.contains("screen par kya hai")) {
+        if (lower.contains("read screen") ||
+            lower.contains("screen padho") ||
+            lower.contains("screen dekho") ||
+            lower.contains("screen par kya hai") ||
+            lower.contains("स्क्रीन पढ़ो") ||
+            lower.contains("स्क्रीन देखो")
+        ) {
             if (acc == null) return accessibilityMissingResult()
             val text = acc.readScreenText(900)
             return CommandResult(
@@ -419,9 +423,12 @@ class CommandProcessor(
             return CommandResult(handled = true, reply = "Upar scroll kar diya.")
         }
 
-        if (lower.startsWith("type ")) {
+        if (lower.startsWith("type ") || lower.startsWith("likho ")) {
             if (acc == null) return accessibilityMissingResult()
-            val toType = raw.removePrefix("type ").removePrefix("Type ").trim()
+            val toType = raw
+                .replace(Regex("""(?i)^(?:type|likho)\s+"""), "")
+                .trim()
+            if (toType.isBlank()) return CommandResult(handled = true, reply = "Kya type karna hai?")
             val ok = acc.typeInFocusedField(toType)
             return CommandResult(
                 handled = true,
@@ -429,7 +436,16 @@ class CommandProcessor(
             )
         }
 
-        if (lower.contains("close app") || lower.contains("home screen") || lower.contains("app band karo") || lower.contains("ghar jao")) {
+        if (lower == "close" ||
+            lower == "exit" ||
+            lower == "home" ||
+            lower.contains("band karo") ||
+            lower.contains("close app") ||
+            lower.contains("exit app") ||
+            lower.contains("home screen") ||
+            lower.contains("home jao") ||
+            lower.contains("ghar jao")
+        ) {
             if (acc == null) return accessibilityMissingResult()
             acc.goHome()
             return CommandResult(handled = true, reply = "Home screen par aa gaye!")
@@ -439,6 +455,12 @@ class CommandProcessor(
             if (acc == null) return accessibilityMissingResult()
             acc.goBack()
             return CommandResult(handled = true, reply = "Back kar diya.")
+        }
+
+        if (lower == "recents" || lower.contains("recent apps") || lower.contains("pichle apps")) {
+            if (acc == null) return accessibilityMissingResult()
+            acc.openRecents()
+            return CommandResult(handled = true, reply = "Recent apps khol diye.")
         }
 
         if (lower.contains("screenshot") || lower.contains("screen shot") || lower.contains("स्क्रीनशॉट")) {
@@ -459,7 +481,12 @@ class CommandProcessor(
             )
         }
 
-        if (lower.contains("open notifications") || lower.contains("notification panel")) {
+        if (lower == "notifications" ||
+            lower.contains("open notifications") ||
+            lower.contains("notification panel") ||
+            lower.contains("notification dikhao") ||
+            lower.contains("notifications kholo")
+        ) {
             if (acc == null) return accessibilityMissingResult()
             acc.openNotifications()
             return CommandResult(handled = true, reply = "Notifications panel khol diya.")

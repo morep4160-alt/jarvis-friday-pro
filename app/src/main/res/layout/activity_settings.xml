@@ -64,7 +64,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Leave empty to use free live backend (Model: openai/gpt-oss-120b when key is set)."
+                    android:text="Leave empty to use the free live backend."
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
 

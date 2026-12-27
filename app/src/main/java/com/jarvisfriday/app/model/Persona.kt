@@ -21,7 +21,7 @@ enum class Persona(
     FRIDAY(
         apiMode = "female",
         displayName = "FRIDAY",
-        accentColorHex = "#FF4D8D",
+        accentColorHex = "#FF2E93",
         ttsPitch = 1.12f,
         ttsSpeechRate = 1.0f,
         tagline = "Warm • Playful • Caring"

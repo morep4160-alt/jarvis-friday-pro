@@ -46,7 +46,6 @@ class ChatAdapter : RecyclerView.Adapter<ChatAdapter.MessageViewHolder>() {
     class MessageViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val rootRow: LinearLayout = itemView.findViewById(R.id.chatRow)
         private val bubble: LinearLayout = itemView.findViewById(R.id.chatBubble)
-        private val speakerLabel: TextView = itemView.findViewById(R.id.tvSpeaker)
         private val messageText: TextView = itemView.findViewById(R.id.tvMessage)
 
         fun bind(msg: ChatMessage) {
@@ -55,32 +54,27 @@ class ChatAdapter : RecyclerView.Adapter<ChatAdapter.MessageViewHolder>() {
             messageText.text = msg.content
 
             val density = itemView.resources.displayMetrics.density
-            val radius = 16f * density
+            val radius = 18f * density
 
             if (isUser) {
-                speakerLabel.visibility = View.GONE
                 messageText.setTextColor(Color.WHITE)
                 bubble.background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = radius
-                    setColor(Color.parseColor("#1D222B"))
-                    setStroke((1 * density).toInt(), Color.parseColor("#2E3746"))
+                    setColor(Color.parseColor("#1D232D"))
+                    setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor("#2D3646"))
                 }
             } else {
                 val accent = msg.persona.accentColor
-                speakerLabel.visibility = View.VISIBLE
-                speakerLabel.text = msg.persona.displayName
-                speakerLabel.setTextColor(accent)
                 messageText.setTextColor(Color.parseColor("#F1F5F9"))
-
-                val bgHex = if (msg.persona == Persona.JARVIS) "#071B24" else "#230B17"
+                val bgHex = if (msg.persona == Persona.JARVIS) "#07161E" else "#1E0A14"
                 bubble.background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = radius
                     setColor(Color.parseColor(bgHex))
                     setStroke(
-                        (1 * density).toInt(),
-                        Color.argb(120, Color.red(accent), Color.green(accent), Color.blue(accent))
+                        (1.2f * density).toInt().coerceAtLeast(1),
+                        Color.argb(150, Color.red(accent), Color.green(accent), Color.blue(accent))
                     )
                 }
             }

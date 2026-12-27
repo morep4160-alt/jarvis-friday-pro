@@ -4,25 +4,17 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="horizontal"
-    android:paddingVertical="4dp">
+    android:paddingHorizontal="4dp"
+    android:paddingVertical="5dp">
 
     <LinearLayout
         android:id="@+id/chatBubble"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:maxWidth="310dp"
+        android:maxWidth="290dp"
         android:orientation="vertical"
-        android:paddingHorizontal="14dp"
+        android:paddingHorizontal="15dp"
         android:paddingVertical="10dp">
-
-        <TextView
-            android:id="@+id/tvSpeaker"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="2dp"
-            android:text="JARVIS"
-            android:textSize="11sp"
-            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tvMessage"

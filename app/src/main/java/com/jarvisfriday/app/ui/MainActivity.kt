@@ -8,6 +8,8 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.Toast
@@ -16,6 +18,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.jarvisfriday.app.R
 import com.jarvisfriday.app.ai.AiRouter
 import com.jarvisfriday.app.ai.DualAgentOrchestrator
 import com.jarvisfriday.app.automation.CommandProcessor
@@ -132,6 +135,14 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_START_VOICE, false)) {
+            ensureMicAndListen()
+        }
+    }
+
     private fun setupUi() {
         chatAdapter = ChatAdapter()
         binding.rvChat.layoutManager = LinearLayoutManager(this).apply {
@@ -139,8 +150,9 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
         }
         binding.rvChat.adapter = chatAdapter
 
-        binding.btnJarvis.setOnClickListener { switchPersona(Persona.JARVIS) }
-        binding.btnFriday.setOnClickListener { switchPersona(Persona.FRIDAY) }
+        binding.btnSwitchPersona.setOnClickListener {
+            switchPersona(activePersona.opposite())
+        }
 
         binding.orbView.setOnClickListener { toggleHandsFree() }
         binding.btnMic.setOnClickListener { toggleHandsFree() }
@@ -152,7 +164,23 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
             handleUserInput(topic, forceDualDiscussion = true)
         }
 
-        binding.btnSend.setOnClickListener { submitTypedMessage() }
+        binding.btnSendOrMic.setOnClickListener {
+            val typed = binding.etMessage.text?.toString()?.trim().orEmpty()
+            if (typed.isNotBlank()) {
+                submitTypedMessage()
+            } else {
+                toggleHandsFree()
+            }
+        }
+
+        binding.etMessage.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                updateActionCircleIcon()
+            }
+        })
+
         binding.etMessage.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEND) {
                 submitTypedMessage()
@@ -168,6 +196,7 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
 
         binding.btnToggleOrb.setOnClickListener {
             toggleFloatingOrbService()
+            updateQuickActionPills()
         }
 
         applyPersonaTheme()
@@ -196,39 +225,46 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
 
     private fun applyPersonaTheme() {
         binding.orbView.setPersona(activePersona)
-        val density = resources.displayMetrics.density
+        binding.tvPersonaTitle.text = activePersona.displayName
+        binding.etMessage.hint = "Ask ${activePersona.displayName} anything..."
 
-        val jarvisSelected = activePersona == Persona.JARVIS
-        binding.btnJarvis.background = pillDrawable(
-            selected = jarvisSelected,
-            accent = Persona.JARVIS.accentColor,
-            density = density
-        )
-        binding.btnJarvis.setTextColor(if (jarvisSelected) Color.BLACK else Color.parseColor("#94A3B8"))
+        val opposite = activePersona.opposite()
+        binding.tvSwitchPersonaLabel.text = opposite.displayName
+        binding.switchPersonaDot.background = circleDrawable(opposite.accentColor)
 
-        val fridaySelected = activePersona == Persona.FRIDAY
-        binding.btnFriday.background = pillDrawable(
-            selected = fridaySelected,
-            accent = Persona.FRIDAY.accentColor,
-            density = density
-        )
-        binding.btnFriday.setTextColor(if (fridaySelected) Color.BLACK else Color.parseColor("#94A3B8"))
-
-        binding.tvPersonaTagline.text = "${activePersona.displayName} • ${activePersona.tagline}"
-        binding.tvPersonaTagline.setTextColor(activePersona.accentColor)
         updateStateUi(currentState)
+        updateActionCircleIcon()
+        updateQuickActionPills()
     }
 
-    private fun pillDrawable(selected: Boolean, accent: Int, density: Float): GradientDrawable {
+    private fun updateActionCircleIcon() {
+        val hasText = !binding.etMessage.text?.toString()?.trim().isNullOrEmpty()
+        binding.ivSendOrMic.setImageResource(if (hasText) R.drawable.ic_send else R.drawable.ic_mic)
+        val circleColor = if (!hasText && currentState == AssistantState.LISTENING) {
+            AssistantState.LISTENING.colorFor(activePersona)
+        } else {
+            activePersona.accentColor
+        }
+        binding.btnSendOrMic.background = circleDrawable(circleColor)
+    }
+
+    private fun updateQuickActionPills() {
+        val running = voiceController.isRunning()
+        val autoColor = if (running) Color.parseColor("#00E676") else Color.parseColor("#64748B")
+        binding.autoDot.background = circleDrawable(autoColor)
+        binding.tvAutoLabel.text = if (running) "AUTO ON" else "AUTO OFF"
+        binding.tvAutoLabel.setTextColor(
+            if (running) Color.parseColor("#00E676") else Color.parseColor("#94A3B8")
+        )
+        binding.btnToggleOrb.setTextColor(
+            if (FloatingJarvisService.isRunning) activePersona.accentColor else Color.parseColor("#94A3B8")
+        )
+    }
+
+    private fun circleDrawable(color: Int): GradientDrawable {
         return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 999f
-            if (selected) {
-                setColor(accent)
-            } else {
-                setColor(Color.parseColor("#11161F"))
-                setStroke((1 * density).toInt(), Color.parseColor("#253042"))
-            }
+            shape = GradientDrawable.OVAL
+            setColor(color)
         }
     }
 
@@ -254,6 +290,12 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
     }
 
     private fun startHandsFreeListening() {
+        if (FloatingJarvisService.isRunning) {
+            val pauseIntent = Intent(this, FloatingJarvisService::class.java).apply {
+                action = FloatingJarvisService.ACTION_PAUSE_VOICE
+            }
+            startService(pauseIntent)
+        }
         audioCue.playWakeTone()
         updateStateUi(AssistantState.LISTENING)
         voiceController.startLoop(continuous = prefs.continuousHandsFree)
@@ -415,15 +457,36 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
     private fun updateStateUi(state: AssistantState) {
         currentState = state
         binding.orbView.setAssistantState(state)
+        val stateColor = state.colorFor(activePersona)
+        binding.statusDot.background = circleDrawable(stateColor)
         binding.tvState.text = when (state) {
-            AssistantState.IDLE -> "Tap orb to talk hands-free"
-            AssistantState.LISTENING -> "Listening... (say 'so jao' to sleep)"
-            AssistantState.THINKING -> "Thinking..."
-            AssistantState.SPEAKING -> "${activePersona.displayName} speaking..."
-            AssistantState.SLEEP -> "Sleeping • Tap or shake to wake"
+            AssistantState.IDLE -> if (activePersona == Persona.JARVIS) {
+                "Hey! Bolo aaj kya karein?"
+            } else {
+                "Hey! Bolo aaj kya plan hai?"
+            }
+            AssistantState.LISTENING -> if (activePersona == Persona.JARVIS) {
+                "Main sun raha hoon..."
+            } else {
+                "Main sun rahi hoon..."
+            }
+            AssistantState.THINKING -> if (activePersona == Persona.JARVIS) {
+                "Soch raha hoon..."
+            } else {
+                "Soch rahi hoon..."
+            }
+            AssistantState.SPEAKING -> if (activePersona == Persona.JARVIS) {
+                "JARVIS bol raha hai..."
+            } else {
+                "FRIDAY bol rahi hai..."
+            }
+            AssistantState.SLEEP -> "Sleeping • Tap orb to wake"
         }
-        binding.tvState.setTextColor(state.colorFor(activePersona))
-        binding.btnMic.text = if (voiceController.isRunning()) "Stop" else "Hands-Free"
+        binding.tvState.setTextColor(
+            if (state == AssistantState.IDLE) Color.WHITE else stateColor
+        )
+        updateActionCircleIcon()
+        updateQuickActionPills()
     }
 
     private fun applyKeepScreenOn(enabled: Boolean) {

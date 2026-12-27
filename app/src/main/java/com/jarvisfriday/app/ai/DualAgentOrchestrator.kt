@@ -51,7 +51,7 @@ class DualAgentOrchestrator(
         private val TRIGGERS = listOf(
             "dono baat karo",
             "dono discuss",
-            "discuss karo",
+            "discuss",
             "discussion",
             "relationship",
             "advice",

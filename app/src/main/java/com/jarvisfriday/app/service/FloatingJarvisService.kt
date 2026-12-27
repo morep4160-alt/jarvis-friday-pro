@@ -141,6 +141,9 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
                 activePersona = prefs.activePersona
                 updateVisualState(currentState)
             }
+            ACTION_PAUSE_VOICE -> {
+                stopHandsFreeAndSleep()
+            }
         }
         return START_STICKY
     }
@@ -504,5 +507,6 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
         const val ACTION_WAKE_LISTEN = "com.jarvisfriday.app.action.WAKE_LISTEN"
         const val ACTION_STOP = "com.jarvisfriday.app.action.STOP_ORB"
         const val ACTION_SWITCH_PERSONA = "com.jarvisfriday.app.action.SWITCH_PERSONA"
+        const val ACTION_PAUSE_VOICE = "com.jarvisfriday.app.action.PAUSE_VOICE"
     }
 }
