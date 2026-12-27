@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Jarvis Friday</string>
+    <string name="accessibility_service_description">Allows Jarvis Friday to read visible screen text, tap controls safely, scroll, swipe YouTube Shorts/Reels, type text, take screenshots, and lock the screen on your voice command.</string>
+    <string name="tile_label">Jarvis Friday</string>
+</resources>

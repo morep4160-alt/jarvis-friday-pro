@@ -1,0 +1,519 @@
+package com.jarvisfriday.app.automation
+
+import android.content.Context
+import com.jarvisfriday.app.ai.AiRouter
+import com.jarvisfriday.app.ai.CurrencyClient
+import com.jarvisfriday.app.ai.DualAgentOrchestrator
+import com.jarvisfriday.app.ai.PromptSanitizer
+import com.jarvisfriday.app.ai.WeatherClient
+import com.jarvisfriday.app.data.AppPreferences
+import com.jarvisfriday.app.data.CountdownStore
+import com.jarvisfriday.app.data.ExpenseStore
+import com.jarvisfriday.app.data.HabitStore
+import com.jarvisfriday.app.data.MemoryStore
+import com.jarvisfriday.app.data.NotesStore
+import com.jarvisfriday.app.data.SmartDataExporter
+import com.jarvisfriday.app.data.TodoStore
+import com.jarvisfriday.app.model.CommandResult
+import com.jarvisfriday.app.model.PendingConfirmation
+import com.jarvisfriday.app.model.Persona
+import com.jarvisfriday.app.voice.StopPhraseDetector
+import java.util.Locale
+
+class CommandProcessor(
+    private val context: Context,
+    private val prefs: AppPreferences,
+    private val memoryStore: MemoryStore,
+    private val notesStore: NotesStore,
+    private val expenseStore: ExpenseStore,
+    private val todoStore: TodoStore,
+    private val habitStore: HabitStore,
+    private val countdownStore: CountdownStore,
+    private val aiRouter: AiRouter
+) {
+    private val appScanner = AppScanner(context)
+    private val whatsAppController = WhatsAppController(context)
+    private val youTubeController = YouTubeController(context)
+    private val deviceController = DeviceController(context)
+    private val mapsNavigator = MapsNavigator(context)
+    private val emergencyController = EmergencyController(context, prefs)
+    private val utilityEngine = OfflineUtilityEngine(context, prefs)
+    private val weatherClient = WeatherClient()
+    private val currencyClient = CurrencyClient()
+    private val summaryExporter = SmartDataExporter(context)
+
+    @Volatile
+    private var pendingConfirmation: PendingConfirmation? = null
+
+    suspend fun process(
+        rawInput: String,
+        activePersona: Persona,
+        history: List<Pair<String, String>>
+    ): CommandResult {
+        val text = rawInput.trim()
+        val lower = text.lowercase()
+
+        if (text.isEmpty()) {
+            return CommandResult(handled = true, reply = "")
+        }
+
+        // 1. Handle active confirmation gate (e.g. WhatsApp Send or risky tap)
+        pendingConfirmation?.let { pending ->
+            if (System.currentTimeMillis() - pending.createdAt < 45_000L) {
+                if (StopPhraseDetector.isConfirmationYes(lower)) {
+                    pendingConfirmation = null
+                    return when (pending.type) {
+                        WhatsAppController.CONFIRM_WHATSAPP_SEND ->
+                            whatsAppController.executeConfirmedSend()
+                        CONFIRM_RISKY_TAP -> {
+                            val acc = JarvisAccessibilityService.instance
+                            val res = acc?.tapByText(pending.payload, bypassConfirmCheck = true)
+                            CommandResult(
+                                handled = true,
+                                reply = res?.second ?: "Accessibility service unavailable."
+                            )
+                        }
+                        else -> CommandResult(handled = true, reply = "Confirmed!")
+                    }
+                }
+                if (StopPhraseDetector.isConfirmationNo(lower)) {
+                    pendingConfirmation = null
+                    return CommandResult(handled = true, reply = "Theek hai, cancel kar diya.")
+                }
+            } else {
+                pendingConfirmation = null
+            }
+        }
+
+        // 2. Creator identity (explicit requirement: Pawan Mourya)
+        if (PromptSanitizer.isCreatorQuestion(text)) {
+            return CommandResult(handled = true, reply = PromptSanitizer.creatorReply(activePersona))
+        }
+
+        // 3. Sleep / Stop phrases
+        if (StopPhraseDetector.isStopCommand(text)) {
+            val sleepMsg = if (activePersona == Persona.JARVIS) {
+                "Theek hai bhai, so raha hoon. Jab zaroorat ho tap ya shake kar dena!"
+            } else {
+                "Theek hai yaar, abhi aaram karti hoon. Bula lena jab mann kare!"
+            }
+            return CommandResult(
+                handled = true,
+                reply = sleepMsg,
+                shouldSleep = true,
+                shouldContinueListening = false
+            )
+        }
+
+        // 4. Sleep Timer
+        if (lower.contains("sleep timer") || (lower.contains("minute baad") && lower.contains("so"))) {
+            val mins = Regex("""(\d{1,3})""").find(lower)?.groupValues?.get(1)?.toIntOrNull() ?: 15
+            return CommandResult(
+                handled = true,
+                reply = "$mins minute ka sleep timer laga diya! Uske baad main so jaoonga.",
+                sleepTimerMinutes = mins
+            )
+        }
+
+        // 5. Persona switching
+        if (lower.contains("friday ban") || lower.contains("switch to friday") || lower.contains("female mode") || lower.contains("girl mode") || lower.contains("फ्राइडे बन")) {
+            prefs.activePersona = Persona.FRIDAY
+            return CommandResult(
+                handled = true,
+                reply = "Hey! Ab main FRIDAY bol rahi hoon. Batao kya baat karni hai?",
+                personaOverride = Persona.FRIDAY
+            )
+        }
+        if (lower.contains("jarvis ban") || lower.contains("switch to jarvis") || lower.contains("male mode") || lower.contains("boy mode") || lower.contains("जार्विस बन")) {
+            prefs.activePersona = Persona.JARVIS
+            return CommandResult(
+                handled = true,
+                reply = "Yo! JARVIS reporting for duty. Bolo kya kaam hai?",
+                personaOverride = Persona.JARVIS
+            )
+        }
+
+        // 6. Dual-Agent Discussion trigger
+        if (DualAgentOrchestrator.shouldTrigger(text)) {
+            return CommandResult(
+                handled = true,
+                triggerDualDiscussionTopic = text
+            )
+        }
+
+        // 7. Persistent Long-Term Memory commands
+        handleMemoryCommand(text, lower)?.let { return it }
+
+        // 8. Smart Everyday Features (Notes/Scripts, Expense/Kharcha, To-Do, Habits, Countdowns)
+        handleNotesCommand(text, lower)?.let { return it }
+        handleExpenseCommand(text, lower)?.let { return it }
+        handleTodoCommand(text, lower)?.let { return it }
+        handleHabitCommand(text, lower)?.let { return it }
+        handleCountdownCommand(lower)?.let { return it }
+
+        // 9. Daily Briefing & Live Weather (Bhopal default)
+        if (lower.contains("briefing") || lower.contains("morning brief") || lower.contains("aaj ka update")) {
+            val weather = weatherClient.fetchWeather(prefs.weatherCity)
+            val battery = deviceController.getBatteryReport()
+            val summary = summaryExporter.buildBriefSummary()
+            return CommandResult(
+                handled = true,
+                reply = "Daily Briefing: $weather $battery $summary"
+            )
+        }
+        if (lower.contains("weather") || lower.contains("mausam") || lower.contains("temperature") || lower.contains("मौसम")) {
+            val city = extractCity(lower) ?: prefs.weatherCity
+            val report = weatherClient.fetchWeather(city)
+            return CommandResult(handled = true, reply = report)
+        }
+
+        // 10. Live Currency Converter
+        handleCurrencyCommand(lower)?.let { return it }
+
+        // 11. Emergency Mode & Google Maps Navigation
+        emergencyController.tryHandle(text)?.let { return it }
+        mapsNavigator.tryHandle(text)?.let { return it }
+
+        // 12. YouTube (Shorts/Reels, search auto-tap, swipe next/prev) & WhatsApp
+        youTubeController.tryHandle(text)?.let { return it }
+        whatsAppController.tryHandle(text)?.let {
+            if (it.pendingConfirmation != null) pendingConfirmation = it.pendingConfirmation
+            return it
+        }
+
+        // 13. Accessibility Screen Automation
+        handleAccessibilityCommand(text, lower)?.let {
+            if (it.pendingConfirmation != null) pendingConfirmation = it.pendingConfirmation
+            return it
+        }
+
+        // 14. Offline Device Controls
+        deviceController.tryHandle(text)?.let { return it }
+
+        // 15. Offline Utility Engine (Discount/GST/Math, Clipboard, Password, Coin, Dice, Keep Screen On)
+        utilityEngine.tryHandle(text)?.let { return it }
+
+        // 16. Open App via AppScanner (fuzzy + Devanagari aliases)
+        handleOpenAppCommand(text, lower)?.let { return it }
+
+        // 17. Fallback to live AI (Modal free backend or user's Groq key) with persistent memories injected
+        val aiReply = aiRouter.sendMessage(text, activePersona, history)
+        return CommandResult(
+            handled = true,
+            reply = aiReply.text,
+            audioBase64 = aiReply.audioBase64
+        )
+    }
+
+    private fun handleMemoryCommand(raw: String, lower: String): CommandResult? {
+        if (lower.contains("yaad rakhna") || lower.contains("yaad rakh") || lower.contains("remember that") || lower.contains("याद रखना")) {
+            val fact = raw
+                .replace(Regex("""(?i)(yaad rakhna|yaad rakh|remember that|remember|ki|ke|याद रखना)"""), "")
+                .trim()
+            if (fact.isBlank()) {
+                return CommandResult(handled = true, reply = "Kya yaad rakhna hai? Poora sentence bolo.")
+            }
+            memoryStore.add(fact)
+            return CommandResult(handled = true, reply = "Yaad rakh liya: \"$fact\"")
+        }
+
+        if (lower.contains("kya yaad hai") || lower.contains("what do you remember") || lower.contains("meri memories") || lower.contains("क्या याद है")) {
+            val all = memoryStore.getAll()
+            if (all.isEmpty()) {
+                return CommandResult(handled = true, reply = "Abhi kuch saved memories nahi hain. 'Yaad rakhna...' bol kar save kar sakte ho.")
+            }
+            val listText = all.take(8).mapIndexed { idx, m -> "${idx + 1}. ${m.fact}" }.joinToString(" | ")
+            return CommandResult(handled = true, reply = "Mujhe ye yaad hai: $listText")
+        }
+
+        if (lower.contains("bhool jao") || lower.contains("forget") || lower.contains("भूल जाओ")) {
+            val q = raw
+                .replace(Regex("""(?i)(bhool jao|bhool ja|forget|about|ki|ko|भूल जाओ)"""), "")
+                .trim()
+            if (q.isBlank() || q.equals("sab", ignoreCase = true) || q.equals("all", ignoreCase = true)) {
+                memoryStore.clearAll()
+                return CommandResult(handled = true, reply = "Saari memories clear kar di.")
+            }
+            val removed = memoryStore.forgetMatching(q)
+            return CommandResult(
+                handled = true,
+                reply = if (removed > 0) "$removed memory delete kar di." else "'$q' se matching koi memory nahi mili."
+            )
+        }
+        return null
+    }
+
+    private fun handleNotesCommand(raw: String, lower: String): CommandResult? {
+        if (lower.startsWith("note ") || lower.contains("note save") || lower.contains("note likh") || lower.contains("script save")) {
+            val isScript = lower.contains("script")
+            val content = raw
+                .replace(Regex("""(?i)\b(note|script|save|likho|likh do|karo|kar do|ek)\b"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            if (content.isBlank()) {
+                return CommandResult(handled = true, reply = "Note mein kya save karoon?")
+            }
+            val title = content.split(" ").take(4).joinToString(" ")
+            notesStore.add(title, content, isScript)
+            return CommandResult(
+                handled = true,
+                reply = if (isScript) "Script save kar di!" else "Voice note save kar diya!"
+            )
+        }
+        return null
+    }
+
+    private fun handleExpenseCommand(raw: String, lower: String): CommandResult? {
+        val isExpense = lower.contains("kharcha") || lower.contains("expense") || lower.contains("spent") || lower.contains("खर्चा")
+        if (!isExpense) return null
+
+        if (lower.contains("total") || lower.contains("kitna") || lower.contains("summary") || lower.contains("कितना")) {
+            val today = String.format(Locale.US, "%.0f", expenseStore.totalToday())
+            val all = String.format(Locale.US, "%.0f", expenseStore.totalAllTime())
+            return CommandResult(handled = true, reply = "Aaj ka kharcha ₹$today hai. Total kharcha ₹$all hai.")
+        }
+
+        val amount = Regex("""(\d+(?:\.\d+)?)""").find(lower)?.groupValues?.get(1)?.toDoubleOrNull()
+            ?: return CommandResult(handled = true, reply = "Kitne rupaye ka kharcha hai? Example: '150 chai kharcha'.")
+
+        val desc = raw
+            .replace(Regex("""(\d+(?:\.\d+)?)"""), "")
+            .replace(Regex("""(?i)\b(kharcha|expense|spent|rupees|rupaye|rs|inr|mein|me|add|likho|karo|का|खर्चा|रुपये)\b"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .ifBlank { "General Kharcha" }
+
+        expenseStore.add(amount, desc)
+        val today = String.format(Locale.US, "%.0f", expenseStore.totalToday())
+        return CommandResult(
+            handled = true,
+            reply = "₹${amount.toInt()} ($desc) add kar diya. Aaj ka total kharcha ₹$today hai."
+        )
+    }
+
+    private fun handleTodoCommand(raw: String, lower: String): CommandResult? {
+        if (lower.contains("todo") || lower.contains("to-do") || lower.contains("shopping list") || lower.contains("list mein")) {
+            if (lower.contains("dikhao") || lower.contains("show") || lower.contains("kya hai")) {
+                val items = todoStore.getAll().filter { !it.isDone }
+                if (items.isEmpty()) {
+                    return CommandResult(handled = true, reply = "To-Do list khali hai! Sab kaam done.")
+                }
+                val summary = items.take(8).joinToString(", ") { it.text }
+                return CommandResult(handled = true, reply = "Pending kaam: $summary")
+            }
+            val itemText = raw
+                .replace(Regex("""(?i)\b(todo|to-do|shopping list|list mein|add|karo|daal do|show|task)\b"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            if (itemText.isBlank()) {
+                return CommandResult(handled = true, reply = "List mein kya add karoon?")
+            }
+            todoStore.add(itemText)
+            return CommandResult(handled = true, reply = "List mein add kar diya: $itemText")
+        }
+        return null
+    }
+
+    private fun handleHabitCommand(raw: String, lower: String): CommandResult? {
+        if (!lower.contains("habit") && !lower.contains("streak")) return null
+        if (lower.contains("status") || lower.contains("show") || lower.contains("dikhao")) {
+            val habits = habitStore.getAll()
+            if (habits.isEmpty()) {
+                return CommandResult(handled = true, reply = "Abhi koi habit tracked nahi hai.")
+            }
+            val summary = habits.take(5).joinToString(", ") { "${it.name}: ${it.streak} din" }
+            return CommandResult(handled = true, reply = "Habit streaks: $summary")
+        }
+        val name = raw
+            .replace(Regex("""(?i)\b(habit|streak|done|complete|check in|checkin|aaj|today|mera|ki)\b"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .ifBlank { "Daily Focus" }
+        val updated = habitStore.checkIn(name)
+        return CommandResult(
+            handled = true,
+            reply = "Shabash! '${updated.name}' habit streak ab ${updated.streak} din ho gayi!"
+        )
+    }
+
+    private fun handleCountdownCommand(lower: String): CommandResult? {
+        if (!lower.contains("countdown")) return null
+        val list = countdownStore.getAll()
+        if (list.isEmpty()) {
+            return CommandResult(handled = true, reply = "Abhi koi countdown nahi hai. Dashboard mein add kar sakte ho.")
+        }
+        val summary = list.take(5).joinToString(", ") {
+            val days = countdownStore.daysRemaining(it)
+            "${it.title}: $days din"
+        }
+        return CommandResult(handled = true, reply = "Countdowns: $summary")
+    }
+
+    private suspend fun handleCurrencyCommand(lower: String): CommandResult? {
+        val match = Regex("""(\d+(?:\.\d+)?)\s*(usd|inr|eur|gbp|jpy|aed|cad|aud|dollar|dollars|euro|pound)\s*(?:to|in|mein|me|=)?\s*(usd|inr|eur|gbp|jpy|aed|cad|aud|rupee|rupees)""").find(lower)
+            ?: return null
+
+        val amount = match.groupValues[1].toDoubleOrNull() ?: return null
+        val from = normalizeCurrency(match.groupValues[2])
+        val to = normalizeCurrency(match.groupValues[3])
+        val result = currencyClient.convert(amount, from, to)
+        return CommandResult(handled = true, reply = result)
+    }
+
+    private fun normalizeCurrency(raw: String): String = when (raw) {
+        "dollar", "dollars" -> "USD"
+        "euro" -> "EUR"
+        "pound" -> "GBP"
+        "rupee", "rupees" -> "INR"
+        else -> raw.uppercase(Locale.US)
+    }
+
+    private fun extractCity(lower: String): String? {
+        val match = Regex("""(?:weather in|mausam in|in)\s+([a-z\s]{3,20})""").find(lower)
+        return match?.groupValues?.get(1)?.trim()
+    }
+
+    private fun handleAccessibilityCommand(raw: String, lower: String): CommandResult? {
+        val acc = JarvisAccessibilityService.instance
+
+        if (lower.contains("read screen") || lower.contains("screen padho") || lower.contains("screen par kya hai")) {
+            if (acc == null) return accessibilityMissingResult()
+            val text = acc.readScreenText(900)
+            return CommandResult(
+                handled = true,
+                reply = if (text.isBlank()) "Screen par koi readable text nahi mila." else "Screen par hai: $text"
+            )
+        }
+
+        if (lower.startsWith("tap ") || lower.startsWith("click ") || lower.contains(" par tap")) {
+            if (acc == null) return accessibilityMissingResult()
+            val target = raw
+                .replace(Regex("""(?i)\b(tap|click|par|pe|button|karo)\b"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            val (ok, msg) = acc.tapByText(target)
+            if (!ok && msg.startsWith("CONFIRM_REQUIRED:")) {
+                val label = msg.removePrefix("CONFIRM_REQUIRED:")
+                val confirmation = PendingConfirmation(
+                    type = CONFIRM_RISKY_TAP,
+                    description = "Tap confirm: $label",
+                    payload = label
+                )
+                return CommandResult(
+                    handled = true,
+                    reply = "'$label' sensitive action hai. Kya pakka tap karoon? (Haan ya Nahi bolo)",
+                    pendingConfirmation = confirmation
+                )
+            }
+            return CommandResult(handled = true, reply = msg)
+        }
+
+        if (lower.contains("scroll down") || lower.contains("neeche scroll") || lower.contains("niche scroll")) {
+            if (acc == null) return accessibilityMissingResult()
+            acc.scrollDown()
+            return CommandResult(handled = true, reply = "Neeche scroll kar diya.")
+        }
+        if (lower.contains("scroll up") || lower.contains("upar scroll")) {
+            if (acc == null) return accessibilityMissingResult()
+            acc.scrollUp()
+            return CommandResult(handled = true, reply = "Upar scroll kar diya.")
+        }
+
+        if (lower.startsWith("type ")) {
+            if (acc == null) return accessibilityMissingResult()
+            val toType = raw.removePrefix("type ").removePrefix("Type ").trim()
+            val ok = acc.typeInFocusedField(toType)
+            return CommandResult(
+                handled = true,
+                reply = if (ok) "Type kar diya: $toType" else "Koi active text box focused nahi mila."
+            )
+        }
+
+        if (lower.contains("close app") || lower.contains("home screen") || lower.contains("app band karo") || lower.contains("ghar jao")) {
+            if (acc == null) return accessibilityMissingResult()
+            acc.goHome()
+            return CommandResult(handled = true, reply = "Home screen par aa gaye!")
+        }
+
+        if (lower == "back" || lower == "go back" || lower == "peeche jao") {
+            if (acc == null) return accessibilityMissingResult()
+            acc.goBack()
+            return CommandResult(handled = true, reply = "Back kar diya.")
+        }
+
+        if (lower.contains("screenshot") || lower.contains("screen shot") || lower.contains("स्क्रीनशॉट")) {
+            if (acc == null) return accessibilityMissingResult()
+            val ok = acc.takeScreenshotAction()
+            return CommandResult(
+                handled = true,
+                reply = if (ok) "Screenshot le liya!" else "Screenshot action supported nahi hai is Android version par."
+            )
+        }
+
+        if (lower.contains("lock screen") || lower.contains("phone lock") || lower.contains("स्क्रीन लॉक")) {
+            if (acc == null) return accessibilityMissingResult()
+            val ok = acc.lockScreenAction()
+            return CommandResult(
+                handled = true,
+                reply = if (ok) "Screen lock kar di!" else "Lock action available nahi hai."
+            )
+        }
+
+        if (lower.contains("open notifications") || lower.contains("notification panel")) {
+            if (acc == null) return accessibilityMissingResult()
+            acc.openNotifications()
+            return CommandResult(handled = true, reply = "Notifications panel khol diya.")
+        }
+
+        if (lower.contains("quick settings")) {
+            if (acc == null) return accessibilityMissingResult()
+            acc.openQuickSettings()
+            return CommandResult(handled = true, reply = "Quick Settings khol diya.")
+        }
+
+        return null
+    }
+
+    private fun handleOpenAppCommand(raw: String, lower: String): CommandResult? {
+        val isOpenCmd = lower.startsWith("open ") ||
+            lower.startsWith("launch ") ||
+            lower.contains("kholo") ||
+            lower.contains("khol do") ||
+            lower.contains("खोलो") ||
+            lower.contains("खोल दो")
+
+        if (!isOpenCmd) return null
+
+        val targetName = raw
+            .replace(Regex("""(?i)\b(open|launch|app|kholo|khol do|please|karo|kar do|खोलो|खोल दो)\b"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+        if (targetName.isBlank()) return null
+
+        val launched = appScanner.launchByName(targetName)
+        return if (launched != null) {
+            CommandResult(
+                handled = true,
+                reply = "${launched.appName} khol diya! Edge Orb active rahega.",
+                launchedExternalApp = true
+            )
+        } else {
+            CommandResult(
+                handled = true,
+                reply = "'$targetName' app phone mein nahi mila."
+            )
+        }
+    }
+
+    private fun accessibilityMissingResult(): CommandResult {
+        return CommandResult(
+            handled = true,
+            reply = "Is command ke liye Settings mein ja kar Jarvis Friday Accessibility service ON karo."
+        )
+    }
+
+    companion object {
+        private const val CONFIRM_RISKY_TAP = "RISKY_TAP"
+    }
+}
