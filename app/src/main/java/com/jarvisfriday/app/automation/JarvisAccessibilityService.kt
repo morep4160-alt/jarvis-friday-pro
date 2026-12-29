@@ -220,6 +220,14 @@ class JarvisAccessibilityService : AccessibilityService() {
         return pkg.contains("com.whatsapp")
     }
 
+    fun isWhatsAppChatOpen(): Boolean {
+        if (!isWhatsAppInForeground()) return false
+        val root = rootInActiveWindow ?: return false
+        val entries = root.findAccessibilityNodeInfosByViewId("com.whatsapp:id/entry")
+        val bizEntries = root.findAccessibilityNodeInfosByViewId("com.whatsapp.w4b:id/entry")
+        return (!entries.isNullOrEmpty()) || (!bizEntries.isNullOrEmpty())
+    }
+
     private fun tryScrollNode(node: AccessibilityNodeInfo, forward: Boolean): Boolean {
         val action = if (forward) {
             AccessibilityNodeInfo.ACTION_SCROLL_FORWARD

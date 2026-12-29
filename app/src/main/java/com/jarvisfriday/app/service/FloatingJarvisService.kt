@@ -43,6 +43,7 @@ import com.jarvisfriday.app.ui.OrbView
 import com.jarvisfriday.app.voice.AudioCuePlayer
 import com.jarvisfriday.app.voice.ContinuousVoiceController
 import com.jarvisfriday.app.voice.NeuralVoicePlayer
+import com.jarvisfriday.app.voice.WakeWordDetector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -72,10 +73,23 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var activePersona: Persona = Persona.JARVIS
     private var currentState: AssistantState = AssistantState.IDLE
-    private var explicitFollowUpActive: Boolean = false
+    private var activeConversationUntil: Long = 0L
 
     private var lastTapTimeMillis: Long = 0L
     private var pendingSingleTapRunnable: Runnable? = null
+
+    private val activeWindowExpiryRunnable = Runnable {
+        if (!voicePlayer.isSpeaking() &&
+            currentState != AssistantState.THINKING &&
+            currentState != AssistantState.EXECUTING
+        ) {
+            activeConversationUntil = 0L
+            if (!ConversationTaskManager.isAwaitingInput()) {
+                voiceController.stopLoop()
+                enterWakeStandbyOrIdle()
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -116,12 +130,15 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
 
         startForeground(
             NotificationHelper.NOTIFICATION_ID_ORB,
-            NotificationHelper.buildOrbNotification(this, activePersona, currentState)
+            NotificationHelper.buildOrbNotification(this, activePersona, currentState, prefs.continuousHandsFree)
         )
 
         if (Settings.canDrawOverlays(this)) {
             createEdgeGlowOverlay()
             createFloatingBubble()
+            if (prefs.continuousHandsFree) {
+                enterWakeStandbyOrIdle()
+            }
         } else {
             Toast.makeText(this, "Enable Overlay permission for Edge Orb", Toast.LENGTH_SHORT).show()
             stopSelf()
@@ -137,7 +154,7 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
                 stopSelf()
             }
             ACTION_WAKE_LISTEN, ACTION_START_AND_LISTEN, ACTION_HANDOFF_LISTEN -> {
-                explicitFollowUpActive = prefs.continuousHandsFree
+                activeConversationUntil = System.currentTimeMillis() + ACTIVE_CONVERSATION_WINDOW_MS
                 startOrbListening()
             }
             ACTION_SWITCH_PERSONA -> {
@@ -145,14 +162,29 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
                 updateVisualState(currentState)
             }
             ACTION_PAUSE_VOICE -> {
-                explicitFollowUpActive = false
+                mainHandler.removeCallbacks(activeWindowExpiryRunnable)
+                activeConversationUntil = 0L
                 voiceController.pauseAndReleaseRecognizer()
                 voicePlayer.stop()
                 updateVisualState(AssistantState.IDLE)
             }
             ACTION_SET_EXECUTING -> {
+                mainHandler.removeCallbacks(activeWindowExpiryRunnable)
                 voiceController.pauseForSpeech()
                 updateVisualState(AssistantState.EXECUTING)
+            }
+            ACTION_TOGGLE_HANDS_FREE -> {
+                val next = !prefs.continuousHandsFree
+                prefs.continuousHandsFree = next
+                Toast.makeText(
+                    this,
+                    if (next) "Hands-Free Mode ON (Say Jarvis / Friday)" else "Hands-Free Mode OFF",
+                    Toast.LENGTH_SHORT
+                ).show()
+                syncHandsFreeState()
+            }
+            ACTION_SYNC_HANDS_FREE -> {
+                syncHandsFreeState()
             }
             ACTION_SPEAK_RESULT -> {
                 val text = intent.getStringExtra(EXTRA_SPEAK_TEXT).orEmpty()
@@ -172,6 +204,34 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
             }
         }
         return START_STICKY
+    }
+
+    private fun syncHandsFreeState() {
+        if (prefs.continuousHandsFree) {
+            if (!voicePlayer.isSpeaking() && currentState == AssistantState.IDLE || currentState == AssistantState.SLEEP) {
+                enterWakeStandbyOrIdle()
+            } else {
+                updateVisualState(currentState)
+            }
+        } else {
+            mainHandler.removeCallbacks(activeWindowExpiryRunnable)
+            activeConversationUntil = 0L
+            if (voiceController.isWakeStandby()) {
+                voiceController.stopLoop()
+            }
+            updateVisualState(AssistantState.IDLE)
+        }
+    }
+
+    private fun enterWakeStandbyOrIdle() {
+        mainHandler.removeCallbacks(activeWindowExpiryRunnable)
+        if (prefs.continuousHandsFree && voiceController.hasAudioPermission()) {
+            updateVisualState(AssistantState.IDLE)
+            voiceController.startWakeStandby()
+        } else {
+            voiceController.stopLoop()
+            updateVisualState(AssistantState.IDLE)
+        }
     }
 
     private fun createEdgeGlowOverlay() {
@@ -278,6 +338,10 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     moved = false
+                    // Real Barge-In: stop speaking immediately the moment user touches the orb!
+                    if (voicePlayer.isSpeaking()) {
+                        voicePlayer.stop()
+                    }
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -330,15 +394,17 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
         lastTapTimeMillis = now
         val runnable = Runnable {
             if (voicePlayer.isSpeaking()) {
+                // Real barge-in: stop speaking immediately and open mic
                 voicePlayer.stop()
-                explicitFollowUpActive = true
+                activeConversationUntil = System.currentTimeMillis() + ACTIVE_CONVERSATION_WINDOW_MS
                 startOrbListening()
-            } else if (voiceController.isRunning()) {
-                explicitFollowUpActive = false
+            } else if (voiceController.isRunning() && !voiceController.isWakeStandby()) {
+                mainHandler.removeCallbacks(activeWindowExpiryRunnable)
+                activeConversationUntil = 0L
                 voiceController.stopLoop()
-                updateVisualState(AssistantState.IDLE)
+                enterWakeStandbyOrIdle()
             } else {
-                explicitFollowUpActive = true
+                activeConversationUntil = System.currentTimeMillis() + ACTIVE_CONVERSATION_WINDOW_MS
                 startOrbListening()
             }
         }
@@ -361,12 +427,20 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
             }
             audioCue.playWakeTone()
             updateVisualState(AssistantState.LISTENING)
-            voiceController.startLoop(continuous = explicitFollowUpActive)
+            voiceController.startLoop(continuous = false, suppressBeep = false)
+            scheduleActiveWindowExpiry()
         }
     }
 
+    private fun scheduleActiveWindowExpiry() {
+        mainHandler.removeCallbacks(activeWindowExpiryRunnable)
+        val remaining = (activeConversationUntil - System.currentTimeMillis()).coerceIn(1000L, ACTIVE_CONVERSATION_WINDOW_MS)
+        mainHandler.postDelayed(activeWindowExpiryRunnable, remaining)
+    }
+
     private fun stopHandsFreeAndSleep() {
-        explicitFollowUpActive = false
+        mainHandler.removeCallbacks(activeWindowExpiryRunnable)
+        activeConversationUntil = 0L
         mainHandler.post {
             voiceController.stopLoop()
             voicePlayer.stop()
@@ -402,7 +476,7 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(
                 NotificationHelper.NOTIFICATION_ID_ORB,
-                NotificationHelper.buildOrbNotification(this, activePersona, state)
+                NotificationHelper.buildOrbNotification(this, activePersona, state, prefs.continuousHandsFree)
             )
         }
     }
@@ -411,26 +485,95 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
         updateVisualState(AssistantState.LISTENING)
     }
 
-    override fun onPartialResult(text: String) = Unit
+    override fun onPartialResult(text: String) {
+        if (voicePlayer.isSpeaking()) {
+            // Barge-in if user starts speaking
+            voicePlayer.stop()
+        }
+    }
 
     override fun onRmsChanged(rmsdB: Float) {
         mainHandler.post { orbView?.setAudioLevel(rmsdB) }
     }
 
     override fun onListeningError(message: String, recoverable: Boolean) {
-        // Half-duplex: never loop endlessly on silence/error; return cleanly to Dim/Idle (mic OFF)
         if (!recoverable) {
-            explicitFollowUpActive = false
+            mainHandler.removeCallbacks(activeWindowExpiryRunnable)
+            activeConversationUntil = 0L
             updateVisualState(AssistantState.SLEEP)
+            return
+        }
+        // Within 8s active conversation window? Only keep open if window still has time & user explicitly triggered
+        if (ConversationTaskManager.isAwaitingInput() && System.currentTimeMillis() < activeConversationUntil) {
+            voiceController.resumeAfterSpeech(450L, suppressBeep = true)
         } else {
-            explicitFollowUpActive = false
-            updateVisualState(AssistantState.IDLE)
+            activeConversationUntil = 0L
+            enterWakeStandbyOrIdle()
         }
     }
 
     override fun onFinalResult(text: String) {
-        // Immediately mute/cancel SpeechRecognizer before processing/speaking
+        val wasStandby = voiceController.isWakeStandby()
+        mainHandler.removeCallbacks(activeWindowExpiryRunnable)
         voiceController.pauseForSpeech()
+
+        // 1. If in silent wake-word standby, require wake phrase ("Jarvis", "Friday", "Hey Jarvis", "Sun bhai")
+        if (wasStandby) {
+            val wake = WakeWordDetector.detect(text)
+            if (!wake.matched) {
+                enterWakeStandbyOrIdle()
+                return
+            }
+            wake.targetPersona?.let {
+                activePersona = it
+                prefs.activePersona = it
+            }
+            if (wake.trailingCommand.isBlank()) {
+                audioCue.playWakeTone()
+                activeConversationUntil = System.currentTimeMillis() + ACTIVE_CONVERSATION_WINDOW_MS
+                val greeting = if (activePersona == Persona.JARVIS) "Haan bolo?" else "Haan bolo, sun rahi hoon?"
+                speakAndConditionallyReopen(
+                    text = greeting,
+                    persona = activePersona,
+                    audioBase64 = null,
+                    shouldSleep = false,
+                    allowFollowUp = true
+                )
+                return
+            }
+            processUtterance(wake.trailingCommand)
+            return
+        }
+
+        // 2. Active conversation turn: strip optional leading wake word if spoken ("Jarvis Free Fire kholo")
+        val wakeCheck = WakeWordDetector.detect(text)
+        val effectiveInput = if (wakeCheck.matched && wakeCheck.trailingCommand.isNotBlank()) {
+            wakeCheck.targetPersona?.let {
+                activePersona = it
+                prefs.activePersona = it
+            }
+            wakeCheck.trailingCommand
+        } else {
+            text
+        }
+        processUtterance(effectiveInput)
+    }
+
+    private fun processUtterance(text: String) {
+        val lower = text.lowercase().trim()
+        if (lower.contains("hands free on") || lower.contains("hands-free on") || lower.contains("hands free chalu")) {
+            prefs.continuousHandsFree = true
+            val reply = "Hands-Free Mode ON kar diya! Jarvis ya Friday bol ke bula lena."
+            speakAndConditionallyReopen(reply, activePersona, null, shouldSleep = false, allowFollowUp = true)
+            return
+        }
+        if (lower.contains("hands free off") || lower.contains("hands-free off") || lower.contains("hands free band")) {
+            prefs.continuousHandsFree = false
+            val reply = "Hands-Free Mode OFF kar diya."
+            speakAndConditionallyReopen(reply, activePersona, null, shouldSleep = false, allowFollowUp = false)
+            return
+        }
+
         updateVisualState(AssistantState.THINKING)
         chatStore.addMessage(ChatMessage(role = "user", content = text, persona = activePersona))
 
@@ -459,14 +602,13 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
                 )
             }
 
+            // Keep active 8s follow-up window open after every AI reply (unless sleep command)
             speakAndConditionallyReopen(
                 text = result.reply,
                 persona = activePersona,
                 audioBase64 = result.audioBase64,
                 shouldSleep = result.shouldSleep,
-                allowFollowUp = result.awaitingSlotInput ||
-                    ConversationTaskManager.isAwaitingInput() ||
-                    (explicitFollowUpActive && result.shouldContinueListening)
+                allowFollowUp = !result.shouldSleep
             )
         }
     }
@@ -482,15 +624,15 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
             if (shouldSleep) {
                 stopHandsFreeAndSleep()
             } else if (ConversationTaskManager.isAwaitingInput() || allowFollowUp) {
-                voiceController.resumeAfterSpeech(350L)
+                activeConversationUntil = System.currentTimeMillis() + ACTIVE_CONVERSATION_WINDOW_MS
+                voiceController.resumeAfterSpeech(350L, suppressBeep = false)
+                scheduleActiveWindowExpiry()
             } else {
-                explicitFollowUpActive = false
-                updateVisualState(AssistantState.IDLE)
+                enterWakeStandbyOrIdle()
             }
             return
         }
 
-        // Half-duplex: immediately cancel recognizer when TTS begins
         voiceController.pauseForSpeech()
         voicePlayer.speak(
             text = text,
@@ -505,15 +647,14 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
                     stopHandsFreeAndSleep()
                     return@speak
                 }
-                val shouldReopenMic = ConversationTaskManager.isAwaitingInput() ||
-                    (explicitFollowUpActive && allowFollowUp) ||
-                    allowFollowUp
-                if (shouldReopenMic) {
-                    voiceController.setFollowUpMode(explicitFollowUpActive)
-                    voiceController.resumeAfterSpeech(350L)
+                val shouldReopenActive = ConversationTaskManager.isAwaitingInput() || allowFollowUp
+                if (shouldReopenActive) {
+                    activeConversationUntil = System.currentTimeMillis() + ACTIVE_CONVERSATION_WINDOW_MS
+                    voiceController.setFollowUpMode(false)
+                    voiceController.resumeAfterSpeech(350L, suppressBeep = false)
+                    scheduleActiveWindowExpiry()
                 } else {
-                    explicitFollowUpActive = false
-                    updateVisualState(AssistantState.IDLE)
+                    enterWakeStandbyOrIdle()
                 }
             }
         )
@@ -533,11 +674,9 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
     private fun playTurnsSequentially(turns: List<DiscussionTurn>, index: Int) {
         if (index >= turns.size) {
             activePersona = prefs.activePersona
-            if (ConversationTaskManager.isAwaitingInput() || explicitFollowUpActive) {
-                voiceController.resumeAfterSpeech(350L)
-            } else {
-                updateVisualState(AssistantState.IDLE)
-            }
+            activeConversationUntil = System.currentTimeMillis() + ACTIVE_CONVERSATION_WINDOW_MS
+            voiceController.resumeAfterSpeech(350L, suppressBeep = false)
+            scheduleActiveWindowExpiry()
             return
         }
         val turn = turns[index]
@@ -592,6 +731,8 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
         var isRunning: Boolean = false
             private set
 
+        private const val ACTIVE_CONVERSATION_WINDOW_MS = 8000L
+
         const val ACTION_START = "com.jarvisfriday.app.action.START_ORB"
         const val ACTION_START_AND_LISTEN = "com.jarvisfriday.app.action.START_AND_LISTEN"
         const val ACTION_WAKE_LISTEN = "com.jarvisfriday.app.action.WAKE_LISTEN"
@@ -601,6 +742,8 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
         const val ACTION_PAUSE_VOICE = "com.jarvisfriday.app.action.PAUSE_VOICE"
         const val ACTION_SET_EXECUTING = "com.jarvisfriday.app.action.SET_EXECUTING"
         const val ACTION_SPEAK_RESULT = "com.jarvisfriday.app.action.SPEAK_RESULT"
+        const val ACTION_TOGGLE_HANDS_FREE = "com.jarvisfriday.app.action.TOGGLE_HANDS_FREE"
+        const val ACTION_SYNC_HANDS_FREE = "com.jarvisfriday.app.action.SYNC_HANDS_FREE"
 
         const val EXTRA_SPEAK_TEXT = "extra_speak_text"
         const val EXTRA_AUDIO_B64 = "extra_audio_b64"

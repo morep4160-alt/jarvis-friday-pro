@@ -8,6 +8,7 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
+import com.jarvisfriday.app.ai.PromptSanitizer
 import com.jarvisfriday.app.model.Persona
 import java.io.File
 import java.io.FileOutputStream
@@ -80,7 +81,8 @@ class NeuralVoicePlayer(private val context: Context) : TextToSpeech.OnInitListe
         onComplete: (() -> Unit)? = null
     ) {
         stop()
-        if (text.isBlank() && audioBase64.isNullOrBlank()) {
+        val speechText = PromptSanitizer.stripEmojisAndSymbolsForSpeech(text)
+        if (speechText.isBlank() && audioBase64.isNullOrBlank()) {
             mainHandler.post { onComplete?.invoke() }
             return
         }
@@ -93,7 +95,7 @@ class NeuralVoicePlayer(private val context: Context) : TextToSpeech.OnInitListe
             if (played) return
         }
 
-        speakWithAndroidTts(text, persona, onComplete)
+        speakWithAndroidTts(speechText, persona, onComplete)
     }
 
     private fun playBase64Mp3(audioBase64: String): Boolean {
@@ -139,10 +141,15 @@ class NeuralVoicePlayer(private val context: Context) : TextToSpeech.OnInitListe
     }
 
     private fun speakWithAndroidTts(text: String, persona: Persona, onComplete: (() -> Unit)?) {
+        val cleanSpeech = PromptSanitizer.stripEmojisAndSymbolsForSpeech(text)
+        if (cleanSpeech.isBlank()) {
+            notifyCompleted()
+            return
+        }
         currentOnComplete = onComplete
         val engine = tts
         if (engine == null || !ttsReady) {
-            pendingFallbackSpeak = Triple(text, persona, onComplete)
+            pendingFallbackSpeak = Triple(cleanSpeech, persona, onComplete)
             // Safety timeout if TTS never initializes
             mainHandler.postDelayed({
                 if (pendingFallbackSpeak != null) {
@@ -158,7 +165,7 @@ class NeuralVoicePlayer(private val context: Context) : TextToSpeech.OnInitListe
             engine.setPitch(persona.ttsPitch)
             engine.setSpeechRate(persona.ttsSpeechRate)
             val utteranceId = UUID.randomUUID().toString()
-            val res = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            val res = engine.speak(cleanSpeech, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
             if (res == TextToSpeech.ERROR) {
                 notifyCompleted()
             }
@@ -221,6 +228,7 @@ class NeuralVoicePlayer(private val context: Context) : TextToSpeech.OnInitListe
     fun stop() {
         currentOnComplete = null
         pendingFallbackSpeak = null
+        mainHandler.removeCallbacksAndMessages(null)
         releasePlayer()
         try {
             tts?.stop()

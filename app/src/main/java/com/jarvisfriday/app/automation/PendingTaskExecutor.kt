@@ -32,6 +32,7 @@ class PendingTaskExecutor(
     private var injectedInputNode: AccessibilityNodeInfo? = null
     private var activeCallback: ((TaskExecutionOutcome) -> Unit)? = null
     private var clickedPromptContainerOnce = false
+    private var triedPrefixSearch = false
 
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -53,6 +54,7 @@ class PendingTaskExecutor(
             waitDelayUntil = 0L
             injectedInputNode = null
             clickedPromptContainerOnce = false
+            triedPrefixSearch = false
 
             evaluateCurrentStep()
             if (activeTask != null) {
@@ -248,19 +250,26 @@ class PendingTaskExecutor(
 
         when (currentStep) {
             PendingTaskStep.WA_CHECK_OPEN_CHAT_OR_SEARCH -> {
-                // Already inside the target recipient's chat?
+                // 1. Already inside the target recipient's chat?
                 val contactTitle = findNodeTextByIdSuffix(root, "conversation_contact_name")
                 val entryBox = findWhatsAppMessageInput(root)
                 if (entryBox != null &&
                     !contactTitle.isNullOrBlank() &&
-                    contactTitle.contains(task.recipient, ignoreCase = true)
+                    FuzzyMatcher.scoreNameMatch(task.recipient, contactTitle) >= 0.64
                 ) {
                     transitionTo(PendingTaskStep.WA_INJECT_MESSAGE)
                     evaluateWhatsAppStep(task, root, activePkg)
                     return
                 }
 
-                // Search bar already visible?
+                // 2. Scan currently visible WhatsApp screen FIRST using fuzzy/phonetic similarity
+                val visibleMatch = findWhatsAppContactRow(root, task.recipient, minScore = 0.64)
+                if (visibleMatch != null && clickNodeOrParent(visibleMatch)) {
+                    transitionTo(PendingTaskStep.WA_INJECT_MESSAGE, delayMs = 500L)
+                    return
+                }
+
+                // 3. Search bar already visible?
                 val searchInput = findWhatsAppSearchInput(root)
                 if (searchInput != null) {
                     transitionTo(PendingTaskStep.WA_TYPE_RECIPIENT)
@@ -268,7 +277,7 @@ class PendingTaskExecutor(
                     return
                 }
 
-                // Tap Search icon
+                // 4. Tap Search icon
                 val searchBtn = findSearchIcon(root)
                 if (searchBtn != null && clickNodeOrParent(searchBtn)) {
                     transitionTo(PendingTaskStep.WA_TYPE_RECIPIENT, delayMs = 350L)
@@ -278,7 +287,7 @@ class PendingTaskExecutor(
             PendingTaskStep.WA_TYPE_RECIPIENT -> {
                 val searchInput = findWhatsAppSearchInput(root) ?: return
                 if (injectTextVerified(searchInput, task.recipient)) {
-                    transitionTo(PendingTaskStep.WA_WAIT_RESULTS, delayMs = 1200L)
+                    transitionTo(PendingTaskStep.WA_WAIT_RESULTS, delayMs = 1000L)
                 }
             }
 
@@ -288,9 +297,21 @@ class PendingTaskExecutor(
             }
 
             PendingTaskStep.WA_CLICK_CONTACT -> {
-                val contactNode = findWhatsAppContactRow(root, task.recipient)
+                val contactNode = findWhatsAppContactRow(root, task.recipient, minScore = 0.58)
                 if (contactNode != null && clickNodeOrParent(contactNode)) {
                     transitionTo(PendingTaskStep.WA_INJECT_MESSAGE, delayMs = 500L)
+                    return
+                }
+
+                // If ASR mistyped a vowel/tail consonant (e.g. "Pranam" instead of "Pranav"),
+                // narrow search to first 3 characters after 2.2s so WhatsApp shows "Pranav Mourya"
+                val elapsedInStep = System.currentTimeMillis() - stepStartedAt
+                if (!triedPrefixSearch && elapsedInStep >= 2200L && task.recipient.length >= 4) {
+                    triedPrefixSearch = true
+                    val searchInput = findWhatsAppSearchInput(root)
+                    if (searchInput != null && injectTextVerified(searchInput, task.recipient.take(3))) {
+                        waitDelayUntil = System.currentTimeMillis() + 1000L
+                    }
                 }
             }
 
@@ -309,7 +330,7 @@ class PendingTaskExecutor(
                     finishTask(
                         TaskExecutionOutcome(
                             success = true,
-                            reply = "${task.recipient} ke liye '${task.message}' type kar diya hai. Send kar doon?",
+                            reply = "${task.recipient} ke liye '${task.message}' type kar diya hai. Bhej dun?",
                             pendingConfirmation = PendingConfirmation(
                                 type = WhatsAppController.CONFIRM_WHATSAPP_SEND,
                                 description = "WhatsApp Send: ${task.recipient}",
@@ -540,26 +561,68 @@ class PendingTaskExecutor(
         }
     }
 
-    private fun findWhatsAppContactRow(root: AccessibilityNodeInfo, recipient: String): AccessibilityNodeInfo? {
-        val query = recipient.trim().lowercase(Locale.getDefault())
+    private fun findWhatsAppContactRow(
+        root: AccessibilityNodeInfo,
+        recipient: String,
+        minScore: Double = 0.58
+    ): AccessibilityNodeInfo? {
         val all = collectAllNodes(root)
-        // Prefer contact name nodes in WhatsApp list
-        all.firstOrNull { node ->
-            if (node.isEditable) return@firstOrNull false
-            val id = node.viewIdResourceName?.lowercase().orEmpty()
-            val txt = node.text?.toString()?.trim()?.lowercase(Locale.getDefault()).orEmpty()
-            (id.contains("conversations_row_contact_name") || id.contains("contactpicker_row_name")) &&
-                txt.contains(query) &&
-                isNodeOrParentClickable(node)
-        }?.let { return it }
+        val ignoredHeaders = setOf(
+            "chats", "updates", "calls", "communities", "archived",
+            "whatsapp", "search", "ask meta ai or search", "meta ai",
+            "contacts on whatsapp", "frequently contacted", "recent chats"
+        )
 
-        // Fallback: any clickable non-editable node with case-insensitive text match
-        return all.firstOrNull { node ->
-            if (node.isEditable) return@firstOrNull false
-            val txt = node.text?.toString()?.trim()?.lowercase(Locale.getDefault()).orEmpty()
-            val desc = node.contentDescription?.toString()?.trim()?.lowercase(Locale.getDefault()).orEmpty()
-            (txt.contains(query) || desc.contains(query)) && isNodeOrParentClickable(node)
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestScore = 0.0
+
+        for (node in all) {
+            if (node.isEditable) continue
+            val id = node.viewIdResourceName?.lowercase().orEmpty()
+            val txt = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val candidate = txt.ifBlank { desc }
+            if (candidate.isBlank()) continue
+
+            val lowerCandidate = candidate.lowercase(Locale.getDefault())
+            if (lowerCandidate in ignoredHeaders) continue
+            if (!isNodeOrParentClickable(node)) continue
+
+            var score = FuzzyMatcher.scoreNameMatch(recipient, candidate)
+            val isContactId = id.contains("conversations_row_contact_name") ||
+                id.contains("contactpicker_row_name") ||
+                id.contains("row_contact_name")
+            if (isContactId) {
+                score += 0.05
+            }
+
+            // Penalize Business Account / Meta AI rows so personal chats always win
+            val parentText = collectSiblingContextText(node.parent)
+            if (parentText.contains("business account") ||
+                parentText.contains("official business") ||
+                parentText.contains("sponsored") ||
+                lowerCandidate.contains("business account")
+            ) {
+                score -= 0.25
+            }
+
+            if (score >= minScore && score > bestScore) {
+                bestScore = score
+                bestNode = node
+            }
         }
+        return bestNode
+    }
+
+    private fun collectSiblingContextText(parent: AccessibilityNodeInfo?): String {
+        if (parent == null) return ""
+        val sb = StringBuilder()
+        for (i in 0 until parent.childCount) {
+            val child = parent.getChild(i) ?: continue
+            child.text?.toString()?.let { sb.append(it).append(' ') }
+            child.contentDescription?.toString()?.let { sb.append(it).append(' ') }
+        }
+        return sb.toString().lowercase(Locale.getDefault())
     }
 
     private fun findWhatsAppMessageInput(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {

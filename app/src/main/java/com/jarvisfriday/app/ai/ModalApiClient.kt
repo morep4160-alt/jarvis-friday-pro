@@ -26,11 +26,8 @@ class ModalApiClient {
         memoryContext: String
     ): AiReply = withContext(Dispatchers.IO) {
         try {
-            val enrichedMessage = if (memoryContext.isNotBlank()) {
-                "[Context]\n$memoryContext\n\nUser: $message"
-            } else {
-                message
-            }
+            val systemHint = PromptSanitizer.buildPersonaSystemPrompt(persona, memoryContext)
+            val enrichedMessage = "$systemHint\n\nUser: $message"
 
             val historyArray = JSONArray()
             history.takeLast(10).forEach { (role, content) ->

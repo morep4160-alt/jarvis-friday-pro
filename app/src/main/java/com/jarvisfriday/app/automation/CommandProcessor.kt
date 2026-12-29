@@ -223,14 +223,48 @@ class CommandProcessor(
         // 19. Offline Utility Engine (Discount/GST/Math, Clipboard, Password, Coin, Dice, Keep Screen On)
         utilityEngine.tryHandle(text)?.let { return it }
 
-        // 20. Open App via AppScanner (fuzzy + Devanagari aliases)
+        // 20. Open App via AppScanner (fuzzy + normalized + Devanagari aliases)
         handleOpenAppCommand(text, lower)?.let { return it }
+
+        // 20b. Direct short app name without "kholo" (e.g. "Free Fire", "CapCut", "YT Studio")
+        if (!isQuestionUtterance(lower) && text.split(Regex("""\s+""")).size <= 4) {
+            appScanner.findBestMatchWithScore(text, minScore = 0.72)?.let { (app, _) ->
+                if (appScanner.launchApp(app)) {
+                    return CommandResult(
+                        handled = true,
+                        reply = "${app.appName} khol diya!",
+                        launchedExternalApp = true
+                    )
+                }
+            }
+        }
+
+        // 20c. If inside an open WhatsApp chat and user spoke a short non-question phrase (e.g. "hi"), type locally
+        val acc = JarvisAccessibilityService.instance
+        if (acc != null && acc.isWhatsAppChatOpen() && !isQuestionUtterance(lower) && text.split(Regex("""\s+""")).size <= 6) {
+            val typed = acc.typeInFocusedField(text)
+            if (typed) {
+                val confirm = PendingConfirmation(
+                    type = WhatsAppController.CONFIRM_WHATSAPP_SEND,
+                    description = "WhatsApp message bhejna: $text",
+                    payload = text
+                )
+                ConversationTaskManager.setPendingConfirmation(confirm)
+                return CommandResult(
+                    handled = true,
+                    reply = "Maine '$text' type kar diya hai. Bhej dun?",
+                    pendingConfirmation = confirm,
+                    shouldContinueListening = true,
+                    awaitingSlotInput = true
+                )
+            }
+        }
 
         // 21. Fallback to live AI (Modal free backend or user's Groq key) with persistent memories injected
         val aiReply = aiRouter.sendMessage(text, activePersona, history)
         return CommandResult(
             handled = true,
-            reply = aiReply.text,
+            reply = PromptSanitizer.cleanReply(aiReply.text),
             audioBase64 = aiReply.audioBase64
         )
     }
@@ -756,25 +790,35 @@ class CommandProcessor(
     private fun handleOpenAppCommand(raw: String, lower: String): CommandResult? {
         val isOpenCmd = lower.startsWith("open ") ||
             lower.startsWith("launch ") ||
+            lower.startsWith("start ") ||
             lower.contains("kholo") ||
             lower.contains("khol do") ||
+            lower.contains("chalu karo") ||
+            lower.contains("chalu kar") ||
+            lower.contains("chalao") ||
+            lower.contains("chala do") ||
             lower.contains("खोलो") ||
-            lower.contains("खोल दो")
+            lower.contains("खोल दो") ||
+            lower.contains("चालू करो") ||
+            lower.contains("चलाओ")
 
         if (!isOpenCmd) return null
 
         val targetName = raw
-            .replace(Regex("""(?i)\b(open|launch|app|kholo|khol do|please|karo|kar do|खोलो|खोल दो)\b"""), " ")
+            .replace(
+                Regex("""(?i)\b(open|launch|start|app|kholo|khol\s*do|khol|chalu\s*karo|chalu\s*kar|chalao|chala\s*do|please|karo|kar\s*do|खोलो|खोल\s*दो|चालू\s*करो|चलाओ)\b"""),
+                " "
+            )
             .replace(Regex("""\s+"""), " ")
             .trim()
 
         if (targetName.isBlank()) return null
 
-        val launched = appScanner.launchByName(targetName)
+        val launched = appScanner.launchByName(targetName, minScore = 0.52)
         return if (launched != null) {
             CommandResult(
                 handled = true,
-                reply = "${launched.appName} khol diya! Edge Orb active rahega.",
+                reply = "${launched.appName} khol diya!",
                 launchedExternalApp = true
             )
         } else {
@@ -783,6 +827,15 @@ class CommandProcessor(
                 reply = "'$targetName' app phone mein nahi mila."
             )
         }
+    }
+
+    private fun isQuestionUtterance(lower: String): Boolean {
+        if (lower.endsWith("?")) return true
+        val questionWords = listOf(
+            "kya", "kyu", "kyun", "kaise", "kab", "kahan", "kaun", "kitna", "kitne",
+            "what", "why", "how", "when", "where", "who", "which", "explain", "tell me", "batao"
+        )
+        return questionWords.any { Regex("""\b$it\b""").containsMatchIn(lower) }
     }
 
     private fun accessibilityMissingResult(): CommandResult {

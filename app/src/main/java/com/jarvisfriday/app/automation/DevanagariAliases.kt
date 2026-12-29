@@ -39,7 +39,11 @@ object DevanagariAliases {
         "meesho" to listOf("मीशो"),
         "chatgpt" to listOf("चैटजीपीटी", "chat gpt"),
         "gemini" to listOf("जेमिनी", "bard"),
-        "perplexity" to listOf("परप्लेक्सिटी")
+        "perplexity" to listOf("परप्लेक्सिटी"),
+        "free fire" to listOf("फ्री फायर", "free fire india", "free fire max", "ff", "freefire"),
+        "bgmi" to listOf("pubg", "बीजीएमआई", "battlegrounds"),
+        "capcut" to listOf("कैपकट", "cap cut"),
+        "studio" to listOf("yt studio", "youtube studio", "वाईटी स्टूडियो", "स्टूडियो")
     )
 
     fun resolveAliasQuery(rawQuery: String): String {

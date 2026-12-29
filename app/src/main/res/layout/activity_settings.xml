@@ -135,6 +135,14 @@
                     android:text="Ask before WhatsApp Send (RiskGate)"
                     android:textColor="@color/text_primary" />
 
+                <Switch
+                    android:id="@+id/switchHandsFree"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Hands-Free Mode (Wake: Jarvis / Friday)"
+                    android:textColor="@color/jarvis_cyan" />
+
                 <Button
                     android:id="@+id/btnSaveSettings"
                     android:layout_width="match_parent"

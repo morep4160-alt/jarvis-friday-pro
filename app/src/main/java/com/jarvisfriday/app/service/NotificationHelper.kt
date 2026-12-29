@@ -48,7 +48,8 @@ object NotificationHelper {
     fun buildOrbNotification(
         context: Context,
         persona: Persona,
-        state: AssistantState
+        state: AssistantState,
+        handsFreeOn: Boolean = false
     ): Notification {
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -57,6 +58,16 @@ object NotificationHelper {
             context,
             0,
             openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val toggleHfIntent = Intent(context, FloatingJarvisService::class.java).apply {
+            action = FloatingJarvisService.ACTION_TOGGLE_HANDS_FREE
+        }
+        val toggleHfPending = PendingIntent.getService(
+            context,
+            2,
+            toggleHfIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -70,13 +81,21 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val hfLabel = if (handsFreeOn) "Hands-Free: ON" else "Hands-Free: OFF"
+        val subtitle = if (handsFreeOn) {
+            "Say 'Jarvis' or 'Friday' • Tap orb to speak"
+        } else {
+            "Tap orb to talk • Double-tap to sleep"
+        }
+
         return NotificationCompat.Builder(context, CHANNEL_ORB_SERVICE)
             .setSmallIcon(R.drawable.ic_orb_notification)
             .setContentTitle("${persona.displayName} • ${state.label}")
-            .setContentText("Tap orb to talk • Double-tap to sleep")
+            .setContentText(subtitle)
             .setContentIntent(openPending)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(0, hfLabel, toggleHfPending)
             .addAction(0, "Close Orb", stopPending)
             .build()
     }

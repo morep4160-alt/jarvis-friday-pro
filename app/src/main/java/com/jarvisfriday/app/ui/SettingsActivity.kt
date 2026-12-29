@@ -31,6 +31,7 @@ class SettingsActivity : AppCompatActivity() {
         binding.switchKeepScreenOn.isChecked = prefs.keepScreenOn
         binding.switchBatteryAlerts.isChecked = prefs.batteryAlertsEnabled
         binding.switchWaConfirm.isChecked = prefs.requireWhatsAppSendConfirm
+        binding.switchHandsFree.isChecked = prefs.continuousHandsFree
 
         binding.btnSaveSettings.setOnClickListener {
             prefs.groqApiKey = binding.etGroqKey.text?.toString().orEmpty()
@@ -39,6 +40,13 @@ class SettingsActivity : AppCompatActivity() {
             prefs.keepScreenOn = binding.switchKeepScreenOn.isChecked
             prefs.batteryAlertsEnabled = binding.switchBatteryAlerts.isChecked
             prefs.requireWhatsAppSendConfirm = binding.switchWaConfirm.isChecked
+            prefs.continuousHandsFree = binding.switchHandsFree.isChecked
+            if (com.jarvisfriday.app.service.FloatingJarvisService.isRunning) {
+                val sync = Intent(this, com.jarvisfriday.app.service.FloatingJarvisService::class.java).apply {
+                    action = com.jarvisfriday.app.service.FloatingJarvisService.ACTION_SYNC_HANDS_FREE
+                }
+                startService(sync)
+            }
             Toast.makeText(this, "Settings saved!", Toast.LENGTH_SHORT).show()
         }
 
