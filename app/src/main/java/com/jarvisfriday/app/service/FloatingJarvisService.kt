@@ -121,7 +121,7 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
         )
         voicePlayer = NeuralVoicePlayer(this)
         voiceController = ContinuousVoiceController(this, this)
-        audioCue = AudioCuePlayer()
+        audioCue = AudioCuePlayer(this)
         activePersona = prefs.activePersona
         try {
             registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -130,7 +130,13 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
 
         startForeground(
             NotificationHelper.NOTIFICATION_ID_ORB,
-            NotificationHelper.buildOrbNotification(this, activePersona, currentState, prefs.continuousHandsFree)
+            NotificationHelper.buildOrbNotification(
+                this,
+                activePersona,
+                currentState,
+                prefs.continuousHandsFree,
+                prefs.phoneControlEnabled
+            )
         )
 
         if (Settings.canDrawOverlays(this)) {
@@ -178,7 +184,7 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
                 prefs.continuousHandsFree = next
                 Toast.makeText(
                     this,
-                    if (next) "Hands-Free Mode ON (Say Jarvis / Friday)" else "Hands-Free Mode OFF",
+                    if (next) "Hands-Free Mode ON (Say Kairo)" else "Hands-Free Mode OFF",
                     Toast.LENGTH_SHORT
                 ).show()
                 syncHandsFreeState()
@@ -476,7 +482,13 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(
                 NotificationHelper.NOTIFICATION_ID_ORB,
-                NotificationHelper.buildOrbNotification(this, activePersona, state, prefs.continuousHandsFree)
+                NotificationHelper.buildOrbNotification(
+                    this,
+                    activePersona,
+                    state,
+                    prefs.continuousHandsFree,
+                    prefs.phoneControlEnabled
+                )
             )
         }
     }
@@ -486,9 +498,11 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
     }
 
     override fun onPartialResult(text: String) {
-        if (voicePlayer.isSpeaking()) {
-            // Barge-in if user starts speaking
+        if (voicePlayer.isSpeaking() || WakeWordDetector.isInstantBargeIn(text)) {
             voicePlayer.stop()
+            if (WakeWordDetector.isInstantBargeIn(text)) {
+                com.jarvisfriday.app.automation.JarvisAccessibilityService.instance?.cancelActiveAgent("Task rok diya.")
+            }
         }
     }
 

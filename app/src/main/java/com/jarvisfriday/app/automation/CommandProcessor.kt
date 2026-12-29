@@ -22,7 +22,9 @@ import com.jarvisfriday.app.model.PendingTask
 import com.jarvisfriday.app.model.PendingTaskType
 import com.jarvisfriday.app.model.Persona
 import com.jarvisfriday.app.model.TaskExecutionOutcome
+import com.jarvisfriday.app.ui.PermissionHelper
 import com.jarvisfriday.app.voice.PersonaSwitchDetector
+import com.jarvisfriday.app.voice.PhoneControlSwitchDetector
 import com.jarvisfriday.app.voice.StopPhraseDetector
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.Locale
@@ -64,10 +66,32 @@ class CommandProcessor(
             return CommandResult(handled = true, reply = "")
         }
 
+        // 0. Voice Master Switch: Phone Control ON / OFF
+        PhoneControlSwitchDetector.detect(text)?.let { enable ->
+            prefs.phoneControlEnabled = enable
+            if (!enable) {
+                JarvisAccessibilityService.instance?.cancelActiveAgent("Phone control band kar diya.")
+                ConversationTaskManager.clearAll()
+            }
+            val reply = if (enable) {
+                "Phone control ON kar diya. Ab bolo kya karna hai?"
+            } else {
+                "Phone control OFF kar diya. Ab main sirf chat assistant hoon."
+            }
+            return CommandResult(
+                handled = true,
+                reply = reply,
+                shouldContinueListening = true
+            )
+        }
+
         // 1. Handle active confirmation gate (e.g. WhatsApp Send or risky tap)
         ConversationTaskManager.getPendingConfirmation()?.let { pending ->
             if (StopPhraseDetector.isConfirmationYes(lower)) {
                 ConversationTaskManager.setPendingConfirmation(null)
+                if (!prefs.phoneControlEnabled) {
+                    return CommandResult(handled = true, reply = "Phone control abhi band hai.")
+                }
                 return when (pending.type) {
                     WhatsAppController.CONFIRM_WHATSAPP_SEND ->
                         whatsAppController.executeConfirmedSend()
@@ -76,7 +100,7 @@ class CommandProcessor(
                         val res = acc?.tapByText(pending.payload, bypassConfirmCheck = true)
                         CommandResult(
                             handled = true,
-                            reply = res?.second ?: "Accessibility permission band hai."
+                            reply = res?.second ?: accessibilityMissingResult().reply
                         )
                     }
                     else -> CommandResult(handled = true, reply = "Confirmed!")
@@ -88,13 +112,14 @@ class CommandProcessor(
             }
         }
 
-        // 2. Sleep / Stop phrases (always clear any pending slot)
+        // 2. Sleep / Stop phrases (always cancel any active agent loop & pending slot)
         if (StopPhraseDetector.isStopCommand(text)) {
+            JarvisAccessibilityService.instance?.cancelActiveAgent("Task rok diya.")
             ConversationTaskManager.clearAll()
             val sleepMsg = if (activePersona == Persona.JARVIS) {
-                "Theek hai bhai, so raha hoon. Jab zaroorat ho tap ya shake kar dena!"
+                "Theek hai, so raha hoon. Jab zaroorat ho Kairo bol dena."
             } else {
-                "Theek hai yaar, abhi aaram karti hoon. Bula lena jab mann kare!"
+                "Theek hai, aaram kar rahi hoon. Jab zaroorat ho Kairo bol dena."
             }
             return CommandResult(
                 handled = true,
@@ -104,14 +129,17 @@ class CommandProcessor(
             )
         }
 
-        // 3. Cancel / Reset active multi-turn slot filling
-        if (ConversationTaskManager.currentState() != ConversationTaskState.IDLE && isCancelPhrase(lower)) {
+        // 3. Cancel / Reset active multi-turn slot filling or running agent
+        if ((ConversationTaskManager.currentState() != ConversationTaskState.IDLE ||
+                JarvisAccessibilityService.instance?.isAgentRunning() == true) && isCancelPhrase(lower)
+        ) {
+            JarvisAccessibilityService.instance?.cancelActiveAgent("Task cancel kar diya.")
             ConversationTaskManager.clear()
             return CommandResult(handled = true, reply = "Theek hai, cancel kar diya.")
         }
 
-        // 4. Global instant navigation / Shorts swipe (never swallow as slot input)
-        if (isGlobalQuickCommand(lower)) {
+        // 4. Global instant navigation / Shorts swipe (only when Phone Control is ON)
+        if (prefs.phoneControlEnabled && isGlobalQuickCommand(lower)) {
             youTubeController.tryHandle(text)?.let { return it }
             handleAccessibilityCommand(text, lower)?.let {
                 if (it.pendingConfirmation != null) {
@@ -121,8 +149,10 @@ class CommandProcessor(
             }
         }
 
-        // 5. Multi-turn slot filling (NO MORE LOOPS!)
-        handleActiveSlotState(text, onAppTaskExecuting)?.let { return it }
+        // 5. Multi-turn slot filling (only when Phone Control is ON)
+        if (prefs.phoneControlEnabled) {
+            handleActiveSlotState(text, onAppTaskExecuting)?.let { return it }
+        }
 
         // 6. Creator identity (explicit requirement: Pawan Mourya)
         if (PromptSanitizer.isCreatorQuestion(text)) {
@@ -195,69 +225,102 @@ class CommandProcessor(
         emergencyController.tryHandle(text)?.let { return it }
         mapsNavigator.tryHandle(text)?.let { return it }
 
-        // 15. Compound Multi-Step Commands BEFORE plain app launch or LLM chat
-        compoundParser.parse(text, prefs.requireWhatsAppSendConfirm)?.let { parsed ->
-            return executeParsedCompound(parsed, onAppTaskExecuting)
-        }
-
-        // 16. YouTube Shorts / Reel swipe & inside-WhatsApp quick typing
-        youTubeController.tryHandle(text)?.let { return it }
-        whatsAppController.tryHandle(text)?.let {
-            if (it.pendingConfirmation != null) {
-                ConversationTaskManager.setPendingConfirmation(it.pendingConfirmation)
+        // 15-20. Phone Control actions (strictly gated by master switch phoneControlEnabled)
+        if (prefs.phoneControlEnabled) {
+            // 15. Play Store install/download goals -> Autonomous Observe-Think-Act Agent
+            if (isPlayStoreInstallGoal(lower)) {
+                val acc = JarvisAccessibilityService.instance
+                    ?: return accessibilityMissingResult()
+                onAppTaskExecuting?.invoke()
+                val outcome = acc.runAutonomousGoal(text, activePersona, prefs)
+                return CommandResult(
+                    handled = true,
+                    reply = outcome.reply,
+                    launchedExternalApp = true,
+                    shouldContinueListening = outcome.shouldContinueListening
+                )
             }
-            return it
-        }
 
-        // 17. Accessibility Screen Automation
-        handleAccessibilityCommand(text, lower)?.let {
-            if (it.pendingConfirmation != null) {
-                ConversationTaskManager.setPendingConfirmation(it.pendingConfirmation)
+            // 15b. Compound Multi-Step Commands BEFORE plain app launch or LLM chat
+            compoundParser.parse(text, prefs.requireWhatsAppSendConfirm)?.let { parsed ->
+                return executeParsedCompound(parsed, onAppTaskExecuting)
             }
-            return it
-        }
 
-        // 18. Offline Device Controls
-        deviceController.tryHandle(text)?.let { return it }
+            // 16. YouTube Shorts / Reel swipe & inside-WhatsApp quick typing
+            youTubeController.tryHandle(text)?.let { return it }
+            whatsAppController.tryHandle(text)?.let {
+                if (it.pendingConfirmation != null) {
+                    ConversationTaskManager.setPendingConfirmation(it.pendingConfirmation)
+                }
+                return it
+            }
 
-        // 19. Offline Utility Engine (Discount/GST/Math, Clipboard, Password, Coin, Dice, Keep Screen On)
-        utilityEngine.tryHandle(text)?.let { return it }
+            // 17. Accessibility Screen Automation
+            handleAccessibilityCommand(text, lower)?.let {
+                if (it.pendingConfirmation != null) {
+                    ConversationTaskManager.setPendingConfirmation(it.pendingConfirmation)
+                }
+                return it
+            }
 
-        // 20. Open App via AppScanner (fuzzy + normalized + Devanagari aliases)
-        handleOpenAppCommand(text, lower)?.let { return it }
+            // 18. Offline Device Controls
+            deviceController.tryHandle(text)?.let { return it }
 
-        // 20b. Direct short app name without "kholo" (e.g. "Free Fire", "CapCut", "YT Studio")
-        if (!isQuestionUtterance(lower) && text.split(Regex("""\s+""")).size <= 4) {
-            appScanner.findBestMatchWithScore(text, minScore = 0.72)?.let { (app, _) ->
-                if (appScanner.launchApp(app)) {
+            // 19. Offline Utility Engine (Discount/GST/Math, Clipboard, Password, Coin, Dice, Keep Screen On)
+            utilityEngine.tryHandle(text)?.let { return it }
+
+            // 20. Open App via AppScanner (dynamic InstalledAppRegistry + fuzzy matching)
+            handleOpenAppCommand(text, lower)?.let { return it }
+
+            // 20b. Direct short app name without "kholo"
+            if (!isQuestionUtterance(lower) && text.split(Regex("""\s+""")).size <= 4) {
+                appScanner.findBestMatchWithScore(text, minScore = 0.72)?.let { (app, _) ->
+                    if (appScanner.launchApp(app)) {
+                        return CommandResult(
+                            handled = true,
+                            reply = "${app.appName} khol diya!",
+                            launchedExternalApp = true
+                        )
+                    }
+                }
+            }
+
+            // 20c. If inside an open WhatsApp chat and user spoke a short non-question phrase, type locally
+            val acc = JarvisAccessibilityService.instance
+            if (acc != null && acc.isWhatsAppChatOpen() && !isQuestionUtterance(lower) && text.split(Regex("""\s+""")).size <= 6) {
+                val typed = acc.typeInFocusedField(text)
+                if (typed) {
+                    val confirm = PendingConfirmation(
+                        type = WhatsAppController.CONFIRM_WHATSAPP_SEND,
+                        description = "WhatsApp message bhejna: $text",
+                        payload = text
+                    )
+                    ConversationTaskManager.setPendingConfirmation(confirm)
                     return CommandResult(
                         handled = true,
-                        reply = "${app.appName} khol diya!",
-                        launchedExternalApp = true
+                        reply = "Maine '$text' type kar diya hai. Bhej dun?",
+                        pendingConfirmation = confirm,
+                        shouldContinueListening = true,
+                        awaitingSlotInput = true
                     )
                 }
             }
-        }
 
-        // 20c. If inside an open WhatsApp chat and user spoke a short non-question phrase (e.g. "hi"), type locally
-        val acc = JarvisAccessibilityService.instance
-        if (acc != null && acc.isWhatsAppChatOpen() && !isQuestionUtterance(lower) && text.split(Regex("""\s+""")).size <= 6) {
-            val typed = acc.typeInFocusedField(text)
-            if (typed) {
-                val confirm = PendingConfirmation(
-                    type = WhatsAppController.CONFIRM_WHATSAPP_SEND,
-                    description = "WhatsApp message bhejna: $text",
-                    payload = text
-                )
-                ConversationTaskManager.setPendingConfirmation(confirm)
+            // 20d. Generic complex screen-action requests -> Autonomous Observe-Think-Act Agent
+            if (isGenericAgentActionGoal(lower)) {
+                val accSvc = JarvisAccessibilityService.instance
+                    ?: return accessibilityMissingResult()
+                onAppTaskExecuting?.invoke()
+                val outcome = accSvc.runAutonomousGoal(text, activePersona, prefs)
                 return CommandResult(
                     handled = true,
-                    reply = "Maine '$text' type kar diya hai. Bhej dun?",
-                    pendingConfirmation = confirm,
-                    shouldContinueListening = true,
-                    awaitingSlotInput = true
+                    reply = outcome.reply,
+                    shouldContinueListening = outcome.shouldContinueListening
                 )
             }
+        } else {
+            // Still allow safe read-only device info/math utilities when phone control is OFF
+            utilityEngine.tryHandle(text)?.let { return it }
         }
 
         // 21. Fallback to live AI (Modal free backend or user's Groq key) with persistent memories injected
@@ -400,10 +463,7 @@ class CommandProcessor(
         onAppTaskExecuting: (() -> Unit)?
     ): CommandResult {
         val acc = JarvisAccessibilityService.instance
-            ?: return CommandResult(
-                handled = true,
-                reply = "Accessibility permission band hai. Settings mein ja kar Jarvis Friday Accessibility ON karo."
-            )
+            ?: return accessibilityMissingResult()
 
         val currentPkg = acc.currentPackageName.orEmpty()
         val alreadyInTarget = task.targetPackages.any { currentPkg.equals(it, ignoreCase = true) }
@@ -838,10 +898,28 @@ class CommandProcessor(
         return questionWords.any { Regex("""\b$it\b""").containsMatchIn(lower) }
     }
 
+    private fun isPlayStoreInstallGoal(lower: String): Boolean {
+        return lower.contains("play store") ||
+            lower.contains("playstore") ||
+            (lower.contains("install") && !lower.contains("uninstall")) ||
+            lower.contains("download karo")
+    }
+
+    private fun isGenericAgentActionGoal(lower: String): Boolean {
+        val actionVerbs = listOf(
+            "click ", "tap ", "press ", "dabao", "button ", "submit", "install ", "download "
+        )
+        return actionVerbs.any { lower.contains(it) }
+    }
+
     private fun accessibilityMissingResult(): CommandResult {
+        try {
+            PermissionHelper.openAccessibilitySettings(context)
+        } catch (_: Exception) {
+        }
         return CommandResult(
             handled = true,
-            reply = "Is command ke liye Settings mein ja kar Jarvis Friday Accessibility service ON karo."
+            reply = "Accessibility permission band hai, on kar raha hoon."
         )
     }
 

@@ -32,6 +32,7 @@ class SettingsActivity : AppCompatActivity() {
         binding.switchBatteryAlerts.isChecked = prefs.batteryAlertsEnabled
         binding.switchWaConfirm.isChecked = prefs.requireWhatsAppSendConfirm
         binding.switchHandsFree.isChecked = prefs.continuousHandsFree
+        binding.switchPhoneControl.isChecked = prefs.phoneControlEnabled
 
         binding.btnSaveSettings.setOnClickListener {
             prefs.groqApiKey = binding.etGroqKey.text?.toString().orEmpty()
@@ -41,6 +42,12 @@ class SettingsActivity : AppCompatActivity() {
             prefs.batteryAlertsEnabled = binding.switchBatteryAlerts.isChecked
             prefs.requireWhatsAppSendConfirm = binding.switchWaConfirm.isChecked
             prefs.continuousHandsFree = binding.switchHandsFree.isChecked
+            val pcEnabled = binding.switchPhoneControl.isChecked
+            prefs.phoneControlEnabled = pcEnabled
+            if (!pcEnabled) {
+                com.jarvisfriday.app.automation.JarvisAccessibilityService.instance?.cancelActiveAgent("Phone Control band kar diya.")
+                com.jarvisfriday.app.automation.ConversationTaskManager.clearAll()
+            }
             if (com.jarvisfriday.app.service.FloatingJarvisService.isRunning) {
                 val sync = Intent(this, com.jarvisfriday.app.service.FloatingJarvisService::class.java).apply {
                     action = com.jarvisfriday.app.service.FloatingJarvisService.ACTION_SYNC_HANDS_FREE

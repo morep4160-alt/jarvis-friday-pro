@@ -12,12 +12,15 @@ import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.jarvisfriday.app.data.AppPreferences
 import com.jarvisfriday.app.model.PendingTask
+import com.jarvisfriday.app.model.Persona
 import com.jarvisfriday.app.model.TaskExecutionOutcome
 
 class JarvisAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingTaskExecutor = PendingTaskExecutor(this)
+    private val autonomousAgent by lazy { AutonomousScreenAgent(this) }
 
     @Volatile
     var currentPackageName: String? = null
@@ -39,7 +42,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
-        pendingTaskExecutor.cancelActiveTask("Accessibility service band ho gayi.")
+        cancelActiveAgent("Accessibility service band ho gayi.")
         if (instance === this) {
             instance = null
         }
@@ -48,6 +51,22 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     fun executePendingTask(task: PendingTask, onComplete: (TaskExecutionOutcome) -> Unit) {
         pendingTaskExecutor.startTask(task, onComplete)
+    }
+
+    fun cancelActiveAgent(reason: String = "Task rok diya.") {
+        pendingTaskExecutor.cancelActiveTask(reason)
+        autonomousAgent.cancel(reason)
+    }
+
+    fun isAgentRunning(): Boolean = autonomousAgent.isRunning
+
+    suspend fun runAutonomousGoal(
+        goal: String,
+        persona: Persona,
+        prefs: AppPreferences,
+        onProgress: ((String) -> Unit)? = null
+    ): TaskExecutionOutcome {
+        return autonomousAgent.runGoal(goal, persona, prefs, onProgress)
     }
 
     fun readScreenText(maxChars: Int = 1800): String {

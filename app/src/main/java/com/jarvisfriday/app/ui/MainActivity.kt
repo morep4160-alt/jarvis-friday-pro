@@ -128,7 +128,7 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
 
         voicePlayer = NeuralVoicePlayer(this)
         voiceController = ContinuousVoiceController(this, this)
-        audioCue = AudioCuePlayer()
+        audioCue = AudioCuePlayer(this)
         sleepTimer = SleepTimerManager {
             runOnUiThread {
                 goToSleep()
@@ -183,7 +183,7 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
             prefs.continuousHandsFree = nextAuto
             updateQuickActionPills()
             if (nextAuto) {
-                Toast.makeText(this, "Hands-Free ON: Say Jarvis or Friday", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Hands-Free ON: Say Kairo", Toast.LENGTH_SHORT).show()
                 if (PermissionHelper.hasRecordAudio(this)) {
                     enterWakeStandbyOrIdle()
                 } else {
@@ -266,8 +266,8 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
 
     private fun applyPersonaTheme() {
         binding.orbView.setPersona(activePersona)
-        binding.tvPersonaTitle.text = activePersona.displayName
-        binding.etMessage.hint = "Ask ${activePersona.displayName} anything..."
+        binding.tvPersonaTitle.text = "KAIRO"
+        binding.etMessage.hint = "Ask Kairo anything..."
 
         val opposite = activePersona.opposite()
         binding.tvSwitchPersonaLabel.text = opposite.displayName
@@ -619,32 +619,16 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
         binding.statusDot.background = circleDrawable(stateColor)
         binding.tvState.text = when (state) {
             AssistantState.IDLE -> if (prefs.continuousHandsFree) {
-                "Say 'Jarvis' or 'Friday' to wake"
-            } else if (activePersona == Persona.JARVIS) {
+                if (prefs.phoneControlEnabled) "Say 'Kairo' to wake • Control ON" else "Say 'Kairo' to wake • Control OFF"
+            } else if (prefs.phoneControlEnabled) {
                 "Hey! Bolo aaj kya karein?"
             } else {
-                "Hey! Bolo aaj kya plan hai?"
+                "Phone control OFF • Chat mode"
             }
-            AssistantState.LISTENING -> if (activePersona == Persona.JARVIS) {
-                "Main sun raha hoon..."
-            } else {
-                "Main sun rahi hoon..."
-            }
-            AssistantState.THINKING -> if (activePersona == Persona.JARVIS) {
-                "Soch raha hoon..."
-            } else {
-                "Soch rahi hoon..."
-            }
-            AssistantState.EXECUTING -> if (activePersona == Persona.JARVIS) {
-                "Task execute kar raha hoon..."
-            } else {
-                "Task execute kar rahi hoon..."
-            }
-            AssistantState.SPEAKING -> if (activePersona == Persona.JARVIS) {
-                "JARVIS bol raha hai..."
-            } else {
-                "FRIDAY bol rahi hai..."
-            }
+            AssistantState.LISTENING -> "Main sun raha hoon..."
+            AssistantState.THINKING -> "Soch raha hoon..."
+            AssistantState.EXECUTING -> "Task execute kar raha hoon..."
+            AssistantState.SPEAKING -> "Kairo bol raha hai..."
             AssistantState.SLEEP -> "Sleeping • Tap orb to wake"
         }
         binding.tvState.setTextColor(
@@ -668,11 +652,7 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
         if (messages.isEmpty()) {
             val welcome = ChatMessage(
                 role = "assistant",
-                content = if (activePersona == Persona.JARVIS) {
-                    "Namaste! Main JARVIS hoon. Mic ya Orb tap karo — baat karte hain!"
-                } else {
-                    "Hey! Main FRIDAY hoon. Tap karo aur bolo, main sun rahi hoon!"
-                },
+                content = "Namaste! Main Kairo hoon. Mic ya Orb tap karo, ya 'Kairo' bol ke bulao!",
                 persona = activePersona
             )
             chatAdapter.appendMessage(welcome)
@@ -710,8 +690,11 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
 
     override fun onPartialResult(text: String) {
         runOnUiThread {
-            if (voicePlayer.isSpeaking()) {
+            if (voicePlayer.isSpeaking() || WakeWordDetector.isInstantBargeIn(text)) {
                 voicePlayer.stop()
+                if (WakeWordDetector.isInstantBargeIn(text)) {
+                    com.jarvisfriday.app.automation.JarvisAccessibilityService.instance?.cancelActiveAgent("Task rok diya.")
+                }
             }
             if (text.isNotBlank()) {
                 binding.tvState.text = "\"$text\""

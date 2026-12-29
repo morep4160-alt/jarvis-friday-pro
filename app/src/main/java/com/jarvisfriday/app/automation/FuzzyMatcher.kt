@@ -180,7 +180,7 @@ object FuzzyMatcher {
                 } else {
                     0.0
                 }
-                // Extra boost for common Indian consonant confusion (m/n/v/b at tail, e.g. Pranam/Pranab -> Pranav)
+                // Extra boost for common phonetic consonant variations at word boundaries
                 val prefixMatch = commonPrefixLength(qtPh, ctPh).toDouble() / maxOf(qtPh.length, ctPh.length).coerceAtLeast(1)
                 val tokenScore = maxOf(direct, phSim, consSim * 0.96, prefixMatch * 0.92)
                 if (tokenScore > bestTokenScore) {

@@ -14,8 +14,8 @@ import com.jarvisfriday.app.model.Persona
 import com.jarvisfriday.app.ui.MainActivity
 
 object NotificationHelper {
-    const val CHANNEL_ORB_SERVICE = "jarvis_friday_orb_channel"
-    const val CHANNEL_BATTERY_ALERTS = "jarvis_friday_battery_channel"
+    const val CHANNEL_ORB_SERVICE = "kairo_orb_channel"
+    const val CHANNEL_BATTERY_ALERTS = "kairo_battery_channel"
     const val NOTIFICATION_ID_ORB = 1001
     const val NOTIFICATION_ID_BATTERY = 1002
 
@@ -25,10 +25,10 @@ object NotificationHelper {
 
             val orbChannel = NotificationChannel(
                 CHANNEL_ORB_SERVICE,
-                "Jarvis Friday Edge Orb",
+                "Kairo Assistant Orb",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Keeps the floating assistant orb and hands-free voice ready."
+                description = "Keeps Kairo floating orb and hands-free voice ready."
                 setShowBadge(false)
             }
 
@@ -49,7 +49,8 @@ object NotificationHelper {
         context: Context,
         persona: Persona,
         state: AssistantState,
-        handsFreeOn: Boolean = false
+        handsFreeOn: Boolean = true,
+        phoneControlOn: Boolean = true
     ): Notification {
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -82,15 +83,17 @@ object NotificationHelper {
         )
 
         val hfLabel = if (handsFreeOn) "Hands-Free: ON" else "Hands-Free: OFF"
-        val subtitle = if (handsFreeOn) {
-            "Say 'Jarvis' or 'Friday' • Tap orb to speak"
+        val pcBadge = if (phoneControlOn) "Control: ON" else "Control: OFF"
+        val title = if (state == AssistantState.LISTENING || (handsFreeOn && state == AssistantState.IDLE)) {
+            "Kairo • Listening"
         } else {
-            "Tap orb to talk • Double-tap to sleep"
+            "Kairo • ${state.label}"
         }
+        val subtitle = "$pcBadge • Say 'Kairo' or tap orb"
 
         return NotificationCompat.Builder(context, CHANNEL_ORB_SERVICE)
             .setSmallIcon(R.drawable.ic_orb_notification)
-            .setContentTitle("${persona.displayName} • ${state.label}")
+            .setContentTitle(title)
             .setContentText(subtitle)
             .setContentIntent(openPending)
             .setOngoing(true)

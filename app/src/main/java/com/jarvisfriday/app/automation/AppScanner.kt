@@ -2,55 +2,12 @@ package com.jarvisfriday.app.automation
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import com.jarvisfriday.app.model.InstalledApp
 
 class AppScanner(private val context: Context) {
-    private var cachedApps: List<InstalledApp> = emptyList()
-    private var lastScanMillis: Long = 0L
 
     fun scanInstalledApps(forceRefresh: Boolean = false): List<InstalledApp> {
-        val now = System.currentTimeMillis()
-        if (!forceRefresh && cachedApps.isNotEmpty() && now - lastScanMillis < CACHE_TTL_MS) {
-            return cachedApps
-        }
-
-        val pm = context.packageManager
-        val intent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolveInfos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
-        } else {
-            @Suppress("DEPRECATION")
-            pm.queryIntentActivities(intent, 0)
-        }
-
-        val apps = resolveInfos.mapNotNull { ri ->
-            val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
-            if (pkg == context.packageName) return@mapNotNull null
-            val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty()
-            if (label.isBlank()) return@mapNotNull null
-            val normalized = FuzzyMatcher.normalizeBasic(label)
-            val aliases = DevanagariAliases.ALIAS_MAP
-                .filter { (key, list) ->
-                    normalized.contains(key) ||
-                        pkg.lowercase().contains(key.replace(" ", "")) ||
-                        list.any { normalized.contains(FuzzyMatcher.normalizeBasic(it)) }
-                }
-                .flatMap { (key, list) -> list + key }
-                .distinct()
-            InstalledApp(
-                appName = label,
-                packageName = pkg,
-                normalizedName = normalized,
-                aliases = aliases
-            )
-        }.distinctBy { it.packageName }
-            .sortedBy { it.appName.lowercase() }
-
-        cachedApps = apps
-        lastScanMillis = now
-        return apps
+        return InstalledAppRegistry.getAllApps(context, forceRefresh)
     }
 
     fun findBestMatch(rawQuery: String, minScore: Double = DEFAULT_MIN_SCORE): InstalledApp? {
@@ -66,7 +23,7 @@ class AppScanner(private val context: Context) {
         val initialMatch = findBestInList(scanInstalledApps(forceRefresh = false), rawQuery, effectiveQuery, minScore)
         if (initialMatch != null) return initialMatch
 
-        // Refresh once in case an app was installed recently
+        // Auto-refresh immediately in case a new app was just downloaded from Play Store
         return findBestInList(scanInstalledApps(forceRefresh = true), rawQuery, effectiveQuery, minScore)
     }
 
@@ -110,7 +67,6 @@ class AppScanner(private val context: Context) {
     }
 
     companion object {
-        private const val CACHE_TTL_MS = 60_000L
         const val DEFAULT_MIN_SCORE = 0.60
     }
 }

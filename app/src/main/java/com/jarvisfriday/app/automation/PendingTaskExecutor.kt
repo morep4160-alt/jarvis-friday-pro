@@ -303,8 +303,7 @@ class PendingTaskExecutor(
                     return
                 }
 
-                // If ASR mistyped a vowel/tail consonant (e.g. "Pranam" instead of "Pranav"),
-                // narrow search to first 3 characters after 2.2s so WhatsApp shows "Pranav Mourya"
+                // If ASR mistyped a vowel or tail consonant, retry with a 3-character prefix
                 val elapsedInStep = System.currentTimeMillis() - stepStartedAt
                 if (!triedPrefixSearch && elapsedInStep >= 2200L && task.recipient.length >= 4) {
                     triedPrefixSearch = true

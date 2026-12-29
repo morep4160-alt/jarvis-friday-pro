@@ -12,6 +12,10 @@ class AppPreferences(context: Context) {
         get() = Persona.fromMode(prefs.getString(KEY_PERSONA, Persona.JARVIS.apiMode))
         set(value) = prefs.edit().putString(KEY_PERSONA, value.apiMode).apply()
 
+    var phoneControlEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PHONE_CONTROL_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_PHONE_CONTROL_ENABLED, value).apply()
+
     var groqApiKey: String
         get() = prefs.getString(KEY_GROQ_API_KEY, "")?.trim().orEmpty()
         set(value) = prefs.edit().putString(KEY_GROQ_API_KEY, value.trim()).apply()
@@ -33,7 +37,7 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_BATTERY_ALERTS, value).apply()
 
     var continuousHandsFree: Boolean
-        get() = prefs.getBoolean(KEY_CONTINUOUS_MODE, false)
+        get() = prefs.getBoolean(KEY_CONTINUOUS_MODE, true)
         set(value) = prefs.edit().putBoolean(KEY_CONTINUOUS_MODE, value).apply()
 
     var requireWhatsAppSendConfirm: Boolean
@@ -53,8 +57,9 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit().putString(KEY_WEATHER_CITY, value.trim().ifBlank { "Bhopal" }).apply()
 
     companion object {
-        private const val PREFS_NAME = "jarvis_friday_prefs"
+        private const val PREFS_NAME = "kairo_prefs"
         private const val KEY_PERSONA = "active_persona"
+        private const val KEY_PHONE_CONTROL_ENABLED = "phone_control_enabled"
         private const val KEY_GROQ_API_KEY = "groq_api_key"
         private const val KEY_EMERGENCY_CONTACT = "emergency_contact"
         private const val KEY_SHAKE_TO_WAKE = "shake_to_wake"

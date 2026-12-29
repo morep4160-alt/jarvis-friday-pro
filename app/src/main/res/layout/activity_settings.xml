@@ -26,7 +26,7 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
             android:layout_weight="1"
-            android:text="Settings"
+            android:text="Kairo Settings"
             android:textColor="@color/text_primary"
             android:textSize="20sp"
             android:textStyle="bold" />
@@ -140,8 +140,16 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="Hands-Free Mode (Wake: Jarvis / Friday)"
+                    android:text="Hands-Free Mode (Wake: Kairo)"
                     android:textColor="@color/jarvis_cyan" />
+
+                <Switch
+                    android:id="@+id/switchPhoneControl"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Autonomous Phone Control (ON / OFF)"
+                    android:textColor="#00F5A0" />
 
                 <Button
                     android:id="@+id/btnSaveSettings"
