@@ -117,9 +117,9 @@ class CommandProcessor(
             JarvisAccessibilityService.instance?.cancelActiveAgent("Task rok diya.")
             ConversationTaskManager.clearAll()
             val sleepMsg = if (activePersona == Persona.JARVIS) {
-                "Theek hai, so raha hoon. Jab zaroorat ho Kairo bol dena."
+                "Theek hai, so raha hoon. Jab zaroorat ho Jarvis bol dena."
             } else {
-                "Theek hai, aaram kar rahi hoon. Jab zaroorat ho Kairo bol dena."
+                "Theek hai, aaram kar rahi hoon. Jab zaroorat ho Friday bol dena."
             }
             return CommandResult(
                 handled = true,
@@ -838,6 +838,25 @@ class CommandProcessor(
             return CommandResult(handled = true, reply = "Notifications panel khol diya.")
         }
 
+        if (lower.contains("scroll left") || lower.contains("swipe left") || lower.contains("left scroll")) {
+            if (acc == null) return accessibilityMissingResult()
+            acc.scrollLeft()
+            return CommandResult(handled = true, reply = "Left scroll kar diya.")
+        }
+        if (lower.contains("scroll right") || lower.contains("swipe right") || lower.contains("right scroll")) {
+            if (acc == null) return accessibilityMissingResult()
+            acc.scrollRight()
+            return CommandResult(handled = true, reply = "Right scroll kar diya.")
+        }
+        if (lower.contains("split screen") || lower.contains("स्प्लिट स्क्रीन")) {
+            if (acc == null) return accessibilityMissingResult()
+            val ok = acc.openSplitScreen()
+            return CommandResult(
+                handled = true,
+                reply = if (ok) "Split screen toggle kar diya." else "Is screen par split screen supported nahi hai."
+            )
+        }
+
         if (lower.contains("quick settings")) {
             if (acc == null) return accessibilityMissingResult()
             acc.openQuickSettings()
@@ -853,25 +872,22 @@ class CommandProcessor(
             lower.startsWith("start ") ||
             lower.contains("kholo") ||
             lower.contains("khol do") ||
+            lower.contains("khol de") ||
+            lower.contains("kholna") ||
             lower.contains("chalu karo") ||
             lower.contains("chalu kar") ||
             lower.contains("chalao") ||
             lower.contains("chala do") ||
             lower.contains("खोलो") ||
             lower.contains("खोल दो") ||
+            lower.contains("खोल दे") ||
+            lower.contains("खोलना") ||
             lower.contains("चालू करो") ||
             lower.contains("चलाओ")
 
         if (!isOpenCmd) return null
 
-        val targetName = raw
-            .replace(
-                Regex("""(?i)\b(open|launch|start|app|kholo|khol\s*do|khol|chalu\s*karo|chalu\s*kar|chalao|chala\s*do|please|karo|kar\s*do|खोलो|खोल\s*दो|चालू\s*करो|चलाओ)\b"""),
-                " "
-            )
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-
+        val targetName = CommandVerbSanitizer.stripActionVerbs(raw)
         if (targetName.isBlank()) return null
 
         val launched = appScanner.launchByName(targetName, minScore = 0.52)

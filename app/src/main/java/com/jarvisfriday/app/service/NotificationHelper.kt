@@ -14,8 +14,8 @@ import com.jarvisfriday.app.model.Persona
 import com.jarvisfriday.app.ui.MainActivity
 
 object NotificationHelper {
-    const val CHANNEL_ORB_SERVICE = "kairo_orb_channel"
-    const val CHANNEL_BATTERY_ALERTS = "kairo_battery_channel"
+    const val CHANNEL_ORB_SERVICE = "jarvis_friday_orb_channel"
+    const val CHANNEL_BATTERY_ALERTS = "jarvis_friday_battery_channel"
     const val NOTIFICATION_ID_ORB = 1001
     const val NOTIFICATION_ID_BATTERY = 1002
 
@@ -25,10 +25,10 @@ object NotificationHelper {
 
             val orbChannel = NotificationChannel(
                 CHANNEL_ORB_SERVICE,
-                "Kairo Assistant Orb",
+                "Jarvis & Friday Edge Orb",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Keeps Kairo floating orb and hands-free voice ready."
+                description = "Keeps Jarvis & Friday floating orb and hands-free voice ready."
                 setShowBadge(false)
             }
 
@@ -85,11 +85,11 @@ object NotificationHelper {
         val hfLabel = if (handsFreeOn) "Hands-Free: ON" else "Hands-Free: OFF"
         val pcBadge = if (phoneControlOn) "Control: ON" else "Control: OFF"
         val title = if (state == AssistantState.LISTENING || (handsFreeOn && state == AssistantState.IDLE)) {
-            "Kairo • Listening"
+            "Jarvis & Friday • Listening"
         } else {
-            "Kairo • ${state.label}"
+            "Jarvis & Friday • ${state.label}"
         }
-        val subtitle = "$pcBadge • Say 'Kairo' or tap orb"
+        val subtitle = "$pcBadge • Say '${persona.displayName}' or tap orb"
 
         return NotificationCompat.Builder(context, CHANNEL_ORB_SERVICE)
             .setSmallIcon(R.drawable.ic_orb_notification)

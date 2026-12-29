@@ -27,7 +27,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:letterSpacing="0.06"
-            android:text="KAIRO"
+            android:text="JARVIS"
             android:textColor="@color/text_primary"
             android:textSize="20sp"
             android:textStyle="bold" />
@@ -50,7 +50,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:letterSpacing="0.05"
-                android:text="VOICE B"
+                android:text="FRIDAY"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -213,7 +213,7 @@
             android:layout_height="match_parent"
             android:layout_weight="1"
             android:background="@android:color/transparent"
-            android:hint="Ask Kairo anything..."
+            android:hint="Ask Jarvis &amp; Friday..."
             android:imeOptions="actionSend"
             android:inputType="textCapSentences"
             android:maxLines="1"

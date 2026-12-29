@@ -46,6 +46,7 @@ class AutonomousScreenAgent(
         cancelled = false
         isRunning = true
         val history = mutableListOf<String>()
+        var consecutiveFailures = 0
 
         try {
             for (step in 1..MAX_STEPS) {
@@ -81,6 +82,7 @@ class AutonomousScreenAgent(
                 }
 
                 val nodeMap = snapshot.nodes.associateBy { it.nodeId }
+                var stepFailed = false
                 when (action.act) {
                     "done" -> {
                         return TaskExecutionOutcome(
@@ -102,10 +104,15 @@ class AutonomousScreenAgent(
                         )
                     }
                     "open_app" -> {
-                        val target = action.target.ifBlank { goal }
+                        val target = CommandVerbSanitizer.stripActionVerbs(action.target).ifBlank { action.target }
                         val launched = appScanner.launchByName(target, minScore = 0.50)
                         if (launched != null) {
                             history.add("open_app:${launched.appName}:ok")
+                            delay(STEP_SETTLE_MS)
+                            val fg = service.currentPackageName.orEmpty()
+                            if (fg.equals(launched.packageName, ignoreCase = true)) {
+                                history.add("fg_verified:${launched.packageName}")
+                            }
                         } else {
                             history.add("open_app:$target:not_found")
                             return TaskExecutionOutcome(
@@ -129,15 +136,18 @@ class AutonomousScreenAgent(
                             "notifications" -> service.openNotifications()
                             else -> service.goHome()
                         }
+                        if (!ok) stepFailed = true
                         history.add("nav:${action.target}:$ok")
                     }
                     "scroll" -> {
                         val ok = if (action.direction == "up") service.scrollUp() else service.scrollDown()
+                        if (!ok) stepFailed = true
                         history.add("scroll:${action.direction}:$ok")
                     }
                     "click" -> {
                         val nodeInfo = nodeMap[action.nodeId]
                         if (nodeInfo == null) {
+                            stepFailed = true
                             history.add("click:${action.nodeId}:missing")
                         } else if (SensitiveScreenGuard.isSensitiveField(nodeInfo.label, nodeInfo.isPassword)) {
                             return TaskExecutionOutcome(
@@ -146,12 +156,14 @@ class AutonomousScreenAgent(
                             )
                         } else {
                             val ok = clickNodeOrParent(nodeInfo.node)
+                            if (!ok) stepFailed = true
                             history.add("click:${action.nodeId}(${nodeInfo.label.take(20)}):$ok")
                         }
                     }
                     "type" -> {
                         val nodeInfo = nodeMap[action.nodeId]
                         if (nodeInfo == null) {
+                            stepFailed = true
                             history.add("type:${action.nodeId}:missing")
                         } else if (SensitiveScreenGuard.isSensitiveField(nodeInfo.label, nodeInfo.isPassword)) {
                             return TaskExecutionOutcome(
@@ -164,18 +176,25 @@ class AutonomousScreenAgent(
                             if (typed && action.submit) {
                                 submitted = triggerImeEnter(nodeInfo.node)
                             }
+                            if (!typed) stepFailed = true
                             history.add("type:${action.nodeId}:$typed:submit=$submitted")
                         }
                     }
                 }
 
+                if (stepFailed) {
+                    consecutiveFailures++
+                    if (consecutiveFailures >= 2) {
+                        return TaskExecutionOutcome(success = false, reply = "")
+                    }
+                } else {
+                    consecutiveFailures = 0
+                }
+
                 delay(STEP_SETTLE_MS)
             }
 
-            return TaskExecutionOutcome(
-                success = false,
-                reply = "12 steps ke baad bhi poora task complete nahi ho paaya. Ek baar screen dekh kar dobara bolo."
-            )
+            return TaskExecutionOutcome(success = false, reply = "")
         } finally {
             isRunning = false
         }
@@ -207,7 +226,7 @@ class AutonomousScreenAgent(
         }
         return try {
             val cm = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("kairo_input", text))
+            cm.setPrimaryClip(ClipData.newPlainText("jf_input", text))
             node.performAction(AccessibilityNodeInfo.ACTION_PASTE) || setOk
         } catch (_: Exception) {
             setOk

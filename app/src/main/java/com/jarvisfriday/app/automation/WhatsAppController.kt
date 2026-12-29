@@ -144,11 +144,11 @@ class WhatsAppController(private val context: Context) {
     }
 
     private fun extractMessageText(raw: String): String {
-        val cleaned = raw
-            .replace(Regex("""(?i)\b(whatsapp|par|pe|mein|me|ko|send|bhejo|bhej do|message|msg|likho|type|karo|kar do|व्हाट्सएप|वाट्सएप|भेजो|लिखो)\b"""), " ")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-        return cleaned
+        val withoutWa = raw.replace(
+            Regex("""(?iu)\b(whatsapp|व्हाट्सएप|व्हाट्सऐप|वाट्सएप|ko|को|message|msg|मैसेज)\b"""),
+            " "
+        )
+        return CommandVerbSanitizer.stripActionVerbs(withoutWa)
     }
 
     companion object {

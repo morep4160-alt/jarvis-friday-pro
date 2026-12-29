@@ -15,7 +15,7 @@ class JarvisQuickSettingsTile : TileService() {
         super.onStartListening()
         qsTile?.let { tile ->
             tile.state = if (FloatingJarvisService.isRunning) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-            tile.label = "Kairo"
+            tile.label = "Jarvis & Friday"
             tile.updateTile()
         }
     }

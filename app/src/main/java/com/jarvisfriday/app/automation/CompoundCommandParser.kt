@@ -43,7 +43,7 @@ class CompoundCommandParser(
         lower: String,
         requireWhatsAppConfirm: Boolean
     ): ParsedCompoundCommand? {
-        val hasWaKeyword = lower.contains("whatsapp") || lower.contains("व्हाट्सएप") || lower.contains("वाट्सएप")
+        val hasWaKeyword = lower.contains("whatsapp") || lower.contains("व्हाट्सएप") || lower.contains("वाट्सएप") || lower.contains("व्हाट्सऐप")
         val hasMsgTrigger = Regex("""(?i)\b(.+?)\s+ko\s+(?:whatsapp\s+(?:pe|par|mein|me)\s+)?(?:message|msg)\s+(?:karo|kar do|bhejo|likho|send karo)\b""").containsMatchIn(raw) ||
             Regex("""(?i)\b(.+?)\s+ko\s+(?:whatsapp\s+(?:pe|par|mein|me)\s+)(.+)$""").containsMatchIn(raw)
 
@@ -53,15 +53,15 @@ class CompoundCommandParser(
 
         // Pattern A: "whatsapp [kholo aur] [name] ko [message]"
         val patternWaWithRecipient = Regex(
-            """(?i)(?:whatsapp|व्हाट्सएप|वाट्सएप)\s*(?:kholo|khol|open\s+karo|open|khol\s+ke|open\s+karke)?\s*(?:aur|and|phir|then|mein|me|pe|par)?\s*(.+?)\s+ko\s+(.*)$"""
+            """(?iu)(?:whatsapp|व्हाट्सएप|वाट्सएप|व्हाट्सऐप)\s*(?:खोलो|खोल|खोलना|खोल दे|खोल दो|kholo|khol|open\s+karo|open|khol\s+ke|open\s+karke)?\s*(?:aur|and|phir|then|mein|me|pe|par)?\s*(.+?)\s+(?:ko|को)\s+(.*)$"""
         )
         // Pattern B: "[name] ko whatsapp pe [message]"
         val patternRecipientBeforeWa = Regex(
-            """(?i)^(.+?)\s+ko\s+(?:whatsapp|व्हाट्सएप|वाट्सएप)\s*(?:mein|me|pe|par)?\s*(.*)$"""
+            """(?iu)^(.+?)\s+(?:ko|को)\s+(?:whatsapp|व्हाट्सएप|वाट्सएप|व्हाट्सऐप)\s*(?:mein|me|pe|par)?\s*(.*)$"""
         )
         // Pattern C: "[name] ko message karo [message]" (without "whatsapp" word)
         val patternDirectMessage = Regex(
-            """(?i)^(.+?)\s+ko\s+(?:message\s+karo|message\s+bhejo|msg\s+karo|msg\s+bhejo|message\s+likho)\s*(.*)$"""
+            """(?iu)^(.+?)\s+(?:ko|को)\s+(?:message\s+karo|message\s+bhejo|msg\s+karo|msg\s+bhejo|message\s+likho)\s*(.*)$"""
         )
 
         val match = patternWaWithRecipient.find(raw)
@@ -95,18 +95,16 @@ class CompoundCommandParser(
             }
         }
 
-        // Plain "WhatsApp kholo" / "WhatsApp open karo" -> launch WhatsApp and ask recipient
-        val isOpenOrBareWa = hasWaKeyword && (
-            lower.contains("kholo") || lower.contains("open") || lower.contains("message") ||
-                lower.contains("msg") || lower.contains("bhejo") || lower.contains("likho") ||
-                lower == "whatsapp"
-            )
-        if (isOpenOrBareWa) {
+        // Plain "WhatsApp kholo" / "व्हाट्सएप खोलो" -> ONLY launch WhatsApp (never type verbs!)
+        val remainder = CommandVerbSanitizer.stripActionVerbs(
+            raw.replace(Regex("""(?iu)(?:whatsapp|व्हाट्सएप|वाट्सएप|व्हाट्सऐप)"""), " ")
+        )
+        if (remainder.isBlank()) {
             return ParsedCompoundCommand(
-                nextSlotState = ConversationTaskState.AWAITING_WA_RECIPIENT,
+                nextSlotState = ConversationTaskState.IDLE,
                 appDisplayName = "WhatsApp",
                 targetPackages = waPackages,
-                promptReply = "WhatsApp khol diya. Kisko message karna hai?"
+                promptReply = "WhatsApp khol diya!"
             )
         }
         return null
@@ -121,22 +119,9 @@ class CompoundCommandParser(
             lower.contains("gana") || lower.contains("gaana") || lower.contains("song") ||
             lower.contains("sunao") || lower.contains("lagao") || lower.contains("video")
 
-        // Pattern A: "youtube kholo aur [query] search/play karo"
-        val afterYt = Regex(
-            """(?i)(?:youtube|यूट्यूब|युट्यूब)\s*(?:kholo|khol|open\s+karo|open|chalu\s+karo|khol\s+ke|open\s+karke)?\s*(?:aur|and|phir|then|usme|usmein|mein|me|pe|par)?\s+(.+)$"""
-        ).find(raw)
-
-        // Pattern B: "[query] youtube pe chalao/search karo"
-        val beforeYt = Regex(
-            """(?i)^(.+?)\s+(?:youtube|यूट्यूब|युट्यूब)\s*(?:pe|par|mein|me)?\s*(?:search|play|chalao|chala\s+do|dikhao|sunao|lagao|karo|kar\s+do)?.*$"""
-        ).find(raw)
-
-        val candidateRaw = when {
-            afterYt != null -> afterYt.groupValues[1]
-            beforeYt != null -> beforeYt.groupValues[1]
-            else -> ""
-        }
-        val query = cleanQuery(candidateRaw)
+        // Remove the YouTube keyword and strictly strip ALL Devanagari + Roman Hinglish action verbs
+        val withoutYt = raw.replace(Regex("""(?iu)(?:youtube|यूट्यूब|युट्यूब)"""), " ")
+        val query = CommandVerbSanitizer.stripActionVerbs(withoutYt)
 
         if (query.isNotBlank()) {
             return ParsedCompoundCommand(
@@ -151,20 +136,20 @@ class CompoundCommandParser(
             )
         }
 
-        // Plain "YouTube kholo"
+        // Plain "YouTube kholo" / "यूट्यूब खोलो" -> ONLY launch YouTube, NEVER type "खोलो"!
         return ParsedCompoundCommand(
-            nextSlotState = ConversationTaskState.AWAITING_SEARCH_QUERY,
+            nextSlotState = ConversationTaskState.IDLE,
             appDisplayName = "YouTube",
             targetPackages = ytPackages,
-            shouldAutoPlay = true,
-            promptReply = "YouTube khol diya. Kya search ya play karna hai?"
+            shouldAutoPlay = false,
+            promptReply = "YouTube khol diya!"
         )
     }
 
     private fun parseUniversalAppInput(raw: String, lower: String): ParsedCompoundCommand? {
         // Pattern 1: "[app] kholo aur usme [text] likho/search karo/pucho"
         val openAndDoMatch = Regex(
-            """(?i)^(.+?)\s+(?:kholo|khol|open\s+karo|open\s+kar\s+do|open|launch|khol\s+do)\s*(?:aur|and|phir|then|karke)?\s*(?:usme|usmein|isme|ismein|me|mein|pe|par)?\s+(.+)$"""
+            """(?iu)^(.+?)\s+(?:खोलो|खोल|खोलना|खोल दे|खोल दो|kholo|khol|open\s+karo|open\s+kar\s+do|open|launch|khol\s+do)\s*(?:aur|and|phir|then|karke)?\s*(?:usme|usmein|isme|ismein|me|mein|pe|par)?\s+(.+)$"""
         ).find(raw)
 
         if (openAndDoMatch != null) {
@@ -173,7 +158,7 @@ class CompoundCommandParser(
             val resolvedApp = resolveTargetApp(appPart)
             if (resolvedApp != null) {
                 val wantsSubmit = hasSubmitVerb(actionPart.lowercase())
-                val cleanedText = cleanUniversalActionText(actionPart)
+                val cleanedText = CommandVerbSanitizer.stripActionVerbs(actionPart)
                 if (cleanedText.isNotBlank()) {
                     return ParsedCompoundCommand(
                         pendingTask = PendingTask(
@@ -191,13 +176,13 @@ class CompoundCommandParser(
         // Pattern 2: "[known prompt/search app] pe/mein/par [text] pucho/search karo/likho"
         for ((alias, info) in KNOWN_PROMPT_APPS) {
             val directPromptRegex = Regex(
-                """(?i)^(?:$alias)\s+(?:mein|me|pe|par)\s+(.+)$"""
+                """(?iu)^(?:$alias)\s+(?:mein|me|pe|par)\s+(.+)$"""
             )
             val m = directPromptRegex.find(raw)
             if (m != null) {
                 val actionPart = m.groupValues[1].trim()
                 val wantsSubmit = hasSubmitVerb(actionPart.lowercase())
-                val cleanedText = cleanUniversalActionText(actionPart)
+                val cleanedText = CommandVerbSanitizer.stripActionVerbs(actionPart)
                 if (cleanedText.isNotBlank()) {
                     return ParsedCompoundCommand(
                         pendingTask = PendingTask(
@@ -212,21 +197,20 @@ class CompoundCommandParser(
             }
         }
 
-        // Pattern 3: Plain open for prompt/search apps ("Gemini kholo", "ChatGPT kholo", "Google kholo")
-        val openOnlyMatch = Regex(
-            """(?i)^(?:open|launch)?\s*(.+?)\s*(?:kholo|khol|open\s+karo|open|launch|khol\s+do)?$"""
-        ).find(raw)
-        if (openOnlyMatch != null && (lower.contains("khol") || lower.contains("open") || lower.contains("launch"))) {
-            val appQuery = openOnlyMatch.groupValues[1].trim()
+        // Pattern 3: Plain open for prompt/search apps ("Gemini kholo", "ChatGPT kholo", "Google kholo") -> ONLY launch!
+        val strippedAll = CommandVerbSanitizer.stripActionVerbs(raw)
+        val hasOpenVerb = lower.contains("khol") || lower.contains("open") || lower.contains("launch") ||
+            lower.contains("खोल")
+        if (hasOpenVerb && strippedAll.isNotBlank()) {
             val matchedPromptApp = KNOWN_PROMPT_APPS.entries.firstOrNull { (alias, _) ->
-                appQuery.equals(alias, ignoreCase = true) || appQuery.lowercase().contains(alias)
+                strippedAll.equals(alias, ignoreCase = true)
             }?.value
             if (matchedPromptApp != null) {
                 return ParsedCompoundCommand(
-                    nextSlotState = ConversationTaskState.AWAITING_APP_TEXT,
+                    nextSlotState = ConversationTaskState.IDLE,
                     appDisplayName = matchedPromptApp.first,
                     targetPackages = matchedPromptApp.second,
-                    promptReply = "${matchedPromptApp.first} khol diya. Kya likhna ya puchna hai?"
+                    promptReply = "${matchedPromptApp.first} khol diya!"
                 )
             }
         }
@@ -258,34 +242,16 @@ class CompoundCommandParser(
     }
 
     private fun cleanRecipient(raw: String): String {
-        return raw
-            .replace(Regex("""(?i)\b(app|mein|me|pe|par|aur|ko|please|bhai)\b"""), " ")
+        return CommandVerbSanitizer.stripActionVerbs(raw)
+            .replace(Regex("""(?iu)\b(ko|को|bhai)\b"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
     }
 
     private fun cleanMessageBody(raw: String): String {
-        return raw
-            .replace(Regex("""(?i)^(?:ki|ke|message\s+karo|message\s+bhejo|msg\s+karo|likho|bhejo|send\s+karo|type\s+karo)\s*"""), "")
-            .replace(Regex("""(?i)\s*(?:message\s+bhej\s+do|message\s+bhejo|msg\s+bhejo|send\s+kar\s+do|send\s+karo|bhej\s+do|bhejo|likh\s+do|likho|type\s+karo|kar\s+do|karo|भेजो|लिखो|करो)$"""), "")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-    }
-
-    private fun cleanQuery(raw: String): String {
-        return raw
-            .replace(Regex("""(?i)^(?:par|pe|mein|me|aur|and|search|play|chalao|dikhao|sunao)\s+"""), "")
-            .replace(Regex("""(?i)\s*(?:search\s+kar\s+do|search\s+karo|play\s+kar\s+do|play\s+karo|chalao|chala\s+do|dikhao|sunao|lagao|kar\s+do|karo|search|play|सर्च|चलाओ|दिखाओ)$"""), "")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-    }
-
-    private fun cleanUniversalActionText(raw: String): String {
-        return raw
-            .replace(Regex("""(?i)^(?:likho|type\s+karo|search\s+karo|pucho|ask|ki)\s+"""), "")
-            .replace(Regex("""(?i)\s*(?:search\s+kar\s+do|search\s+karo|type\s+kar\s+do|type\s+karo|likh\s+do|likho|puch\s+lo|pucho|pooch\s+lo|bhej\s+do|bhejo|send\s+karo|kar\s+do|karo|search|सर्च|लिखो|पूछो)$"""), "")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
+        return CommandVerbSanitizer.stripActionVerbs(
+            raw.replace(Regex("""(?iu)\b(message|msg|मैसेज)\b"""), " ")
+        )
     }
 
     companion object {
@@ -301,9 +267,7 @@ class CompoundCommandParser(
             "क्रोम" to ("Chrome" to listOf("com.android.chrome")),
             "perplexity" to ("Perplexity" to listOf("ai.perplexity.app.android")),
             "notes" to ("Notes" to listOf("com.google.android.keep")),
-            "keep" to ("Notes" to listOf("com.google.android.keep")),
-            "instagram" to ("Instagram" to listOf("com.instagram.android")),
-            "insta" to ("Instagram" to listOf("com.instagram.android"))
+            "keep" to ("Notes" to listOf("com.google.android.keep"))
         )
     }
 }

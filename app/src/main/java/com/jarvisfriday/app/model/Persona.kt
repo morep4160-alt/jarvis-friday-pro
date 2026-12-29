@@ -12,19 +12,19 @@ enum class Persona(
 ) {
     JARVIS(
         apiMode = "male",
-        displayName = "Voice A",
-        accentColorHex = "#00F5A0",
+        displayName = "JARVIS",
+        accentColorHex = "#00E5FF",
         ttsPitch = 0.88f,
         ttsSpeechRate = 1.02f,
-        tagline = "Calm • Sharp • Male"
+        tagline = "Witty • Sharp • Loyal"
     ),
     FRIDAY(
         apiMode = "female",
-        displayName = "Voice B",
-        accentColorHex = "#00D9F5",
+        displayName = "FRIDAY",
+        accentColorHex = "#FF2E93",
         ttsPitch = 1.12f,
         ttsSpeechRate = 1.0f,
-        tagline = "Warm • Crisp • Female"
+        tagline = "Warm • Playful • Caring"
     );
 
     val accentColor: Int
@@ -34,10 +34,7 @@ enum class Persona(
 
     companion object {
         fun fromMode(mode: String?): Persona {
-            return if (mode.equals("female", ignoreCase = true) ||
-                mode.equals("voice b", ignoreCase = true) ||
-                mode.equals("friday", ignoreCase = true)
-            ) {
+            return if (mode.equals("female", ignoreCase = true) || mode.equals("friday", ignoreCase = true)) {
                 FRIDAY
             } else {
                 JARVIS

@@ -26,7 +26,7 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
             android:layout_weight="1"
-            android:text="Kairo Settings"
+            android:text="Jarvis &amp; Friday Settings"
             android:textColor="@color/text_primary"
             android:textSize="20sp"
             android:textStyle="bold" />
@@ -140,7 +140,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="Hands-Free Mode (Wake: Kairo)"
+                    android:text="Hands-Free Mode (Wake: Jarvis / Friday)"
                     android:textColor="@color/jarvis_cyan" />
 
                 <Switch

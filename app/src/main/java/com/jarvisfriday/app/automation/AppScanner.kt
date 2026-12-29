@@ -2,6 +2,8 @@ package com.jarvisfriday.app.automation
 
 import android.content.Context
 import android.content.Intent
+import android.provider.MediaStore
+import android.provider.Settings
 import com.jarvisfriday.app.model.InstalledApp
 
 class AppScanner(private val context: Context) {
@@ -62,11 +64,68 @@ class AppScanner(private val context: Context) {
     }
 
     fun launchByName(rawQuery: String, minScore: Double = DEFAULT_MIN_SCORE): InstalledApp? {
+        // 1. Check built-in system app fallbacks FIRST for Camera / Settings / Phone / Files / Gallery
+        val canonical = DevanagariAliases.resolveAliasQuery(CommandVerbSanitizer.stripActionVerbs(rawQuery).ifBlank { rawQuery })
+        val systemFallback = tryLaunchBuiltInSystemApp(canonical)
+        if (systemFallback != null) {
+            return systemFallback
+        }
+
         val match = findBestMatch(rawQuery, minScore) ?: return null
         return if (launchApp(match)) match else null
     }
 
+    fun tryLaunchBuiltInSystemApp(canonicalOrQuery: String): InstalledApp? {
+        val lower = canonicalOrQuery.lowercase().trim()
+        val (displayName, intents) = when {
+            lower == "camera" || lower.contains("कैमरा") || lower.contains("cam") -> {
+                "Camera" to listOf(
+                    Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA),
+                    Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                )
+            }
+            lower == "settings" || lower.contains("सेटिंग") -> {
+                "Settings" to listOf(Intent(Settings.ACTION_SETTINGS))
+            }
+            lower == "phone" || lower == "dialer" || lower.contains("फोन") || lower.contains("फ़ोन") || lower.contains("डायलर") -> {
+                "Phone" to listOf(Intent(Intent.ACTION_DIAL))
+            }
+            lower == "gallery" || lower == "photos" || lower.contains("गैलरी") || lower.contains("फोटो") -> {
+                "Gallery" to listOf(
+                    Intent(Intent.ACTION_VIEW).apply { type = "image/*" }
+                )
+            }
+            lower == "files" || lower == "file manager" || lower.contains("फाइल") || lower.contains("फ़ाइल") -> {
+                "Files" to listOf(
+                    Intent(Intent.ACTION_GET_CONTENT).apply {
+                        type = "*/*"
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                    }
+                )
+            }
+            else -> return null
+        }
+
+        for (intent in intents) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val resolved = intent.resolveActivity(context.packageManager)
+                if (resolved != null) {
+                    context.startActivity(intent)
+                    return InstalledApp(
+                        appName = displayName,
+                        packageName = resolved.packageName,
+                        normalizedName = displayName.lowercase(),
+                        aliases = emptyList()
+                    )
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
     companion object {
-        const val DEFAULT_MIN_SCORE = 0.60
+        const val DEFAULT_MIN_SCORE = 0.56
     }
 }

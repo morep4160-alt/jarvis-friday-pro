@@ -57,7 +57,7 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit().putString(KEY_WEATHER_CITY, value.trim().ifBlank { "Bhopal" }).apply()
 
     companion object {
-        private const val PREFS_NAME = "kairo_prefs"
+        private const val PREFS_NAME = "jarvis_friday_prefs"
         private const val KEY_PERSONA = "active_persona"
         private const val KEY_PHONE_CONTROL_ENABLED = "phone_control_enabled"
         private const val KEY_GROQ_API_KEY = "groq_api_key"

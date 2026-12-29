@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Kairo</string>
-    <string name="accessibility_service_description">Allows Kairo to observe visible screen elements, tap controls safely, type text, scroll, open apps, and automate tasks on your voice command.</string>
-    <string name="tile_label">Kairo</string>
+    <string name="app_name">Jarvis &amp; Friday</string>
+    <string name="accessibility_service_description">Allows Jarvis &amp; Friday to observe visible screen elements, tap controls safely, type text, scroll, open apps, and automate tasks on your voice command.</string>
+    <string name="tile_label">Jarvis &amp; Friday</string>
 </resources>

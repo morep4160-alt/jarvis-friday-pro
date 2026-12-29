@@ -154,10 +154,11 @@ class YouTubeController(private val context: Context) {
     }
 
     private fun extractSearchQuery(raw: String): String {
-        return raw
-            .replace(Regex("""(?i)\b(youtube|par|pe|mein|me|open|kholo|search|karo|play|chalao|chala do|dikhao|video|song|gaana|यूट्यूब|युट्यूब|सर्च|चलाओ|दिखाओ)\b"""), " ")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
+        val withoutYt = raw.replace(
+            Regex("""(?iu)\b(youtube|यूट्यूब|युट्यूब|video|song|gaana|gana)\b"""),
+            " "
+        )
+        return CommandVerbSanitizer.stripActionVerbs(withoutYt)
     }
 
     companion object {

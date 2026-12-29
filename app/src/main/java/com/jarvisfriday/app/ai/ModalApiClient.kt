@@ -89,8 +89,9 @@ class ModalApiClient {
         persona: Persona
     ): com.jarvisfriday.app.model.AgentAction = withContext(Dispatchers.IO) {
         val prompt = """
-            You are Kairo, an autonomous Android phone-control agent.
+            You are Jarvis & Friday (${persona.displayName}), an autonomous Android phone-control agent.
             NEVER give manual tutorials (NEVER say "khud kholo", "search karo", or "send dabao").
+            NEVER claim an app was opened ("Camera khul gaya" / "Instagram khul gaya") unless you actually return act="open_app" and verify it in last_actions.
             Respond with ONLY ONE single-line JSON object matching one of:
             {"act":"open_app","target":"<app name>","say":"<short>"}
             {"act":"close_app","say":"<short>"}

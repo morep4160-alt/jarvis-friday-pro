@@ -174,6 +174,24 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     fun swipePreviousReel(): Boolean = performVerticalSwipe(fromYFraction = 0.22f, toYFraction = 0.82f, durationMs = 260L)
 
+    fun scrollLeft(): Boolean = performHorizontalSwipe(fromXFraction = 0.82f, toXFraction = 0.18f)
+
+    fun scrollRight(): Boolean = performHorizontalSwipe(fromXFraction = 0.18f, toXFraction = 0.82f)
+
+    fun performHorizontalSwipe(fromXFraction: Float, toXFraction: Float, durationMs: Long = 300L): Boolean {
+        val dm = resources.displayMetrics
+        val y = dm.heightPixels * 0.5f
+        val startX = dm.widthPixels * fromXFraction
+        val endX = dm.widthPixels * toXFraction
+
+        val path = Path().apply {
+            moveTo(startX, y)
+            lineTo(endX, y)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
     fun performVerticalSwipe(fromYFraction: Float, toYFraction: Float, durationMs: Long = 320L): Boolean {
         val dm = resources.displayMetrics
         val x = dm.widthPixels * 0.5f
@@ -199,13 +217,8 @@ class JarvisAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return false
         val pkg = root.packageName?.toString().orEmpty()
         if (!pkg.contains("youtube", ignoreCase = true)) return false
-
-        val dm = resources.displayMetrics
-        val targetX = dm.widthPixels * 0.5f
-        val targetY = dm.heightPixels * 0.34f
-        val path = Path().apply { moveTo(targetX, targetY) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        // Avoid blind coordinate taps that could hit sponsored ads / Play Store banners
+        return false
     }
 
     fun goHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
@@ -217,6 +230,10 @@ class JarvisAccessibilityService : AccessibilityService() {
     fun openNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
 
     fun openQuickSettings(): Boolean = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+
+    fun openSplitScreen(): Boolean {
+        return performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
+    }
 
     fun takeScreenshotAction(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

@@ -184,7 +184,7 @@ class FloatingJarvisService : Service(), ContinuousVoiceController.Listener {
                 prefs.continuousHandsFree = next
                 Toast.makeText(
                     this,
-                    if (next) "Hands-Free Mode ON (Say Kairo)" else "Hands-Free Mode OFF",
+                    if (next) "Hands-Free Mode ON (Say Jarvis / Friday)" else "Hands-Free Mode OFF",
                     Toast.LENGTH_SHORT
                 ).show()
                 syncHandsFreeState()

@@ -33,6 +33,9 @@ class PendingTaskExecutor(
     private var activeCallback: ((TaskExecutionOutcome) -> Unit)? = null
     private var clickedPromptContainerOnce = false
     private var triedPrefixSearch = false
+    private var consecutiveFailures = 0
+    private var targetPackageSeen = false
+    private var clearedMultiSelectOnce = false
 
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -46,7 +49,7 @@ class PendingTaskExecutor(
 
     fun startTask(task: PendingTask, onComplete: (TaskExecutionOutcome) -> Unit) {
         mainHandler.post {
-            cancelActiveTask("Naya task start hone ke karan purana task cancel hua.")
+            cancelActiveTask("")
             activeTask = task
             activeCallback = onComplete
             currentStep = PendingTaskStep.WAIT_WINDOW
@@ -55,6 +58,9 @@ class PendingTaskExecutor(
             injectedInputNode = null
             clickedPromptContainerOnce = false
             triedPrefixSearch = false
+            consecutiveFailures = 0
+            targetPackageSeen = false
+            clearedMultiSelectOnce = false
 
             evaluateCurrentStep()
             if (activeTask != null) {
@@ -78,7 +84,7 @@ class PendingTaskExecutor(
         }
     }
 
-    fun cancelActiveTask(reason: String = "Task cancel kar diya.") {
+    fun cancelActiveTask(reason: String = "") {
         mainHandler.removeCallbacks(pollRunnable)
         val cb = activeCallback
         activeTask = null
@@ -91,6 +97,7 @@ class PendingTaskExecutor(
         currentStep = nextStep
         stepStartedAt = System.currentTimeMillis()
         waitDelayUntil = if (delayMs > 0L) System.currentTimeMillis() + delayMs else 0L
+        consecutiveFailures = 0
     }
 
     private fun finishTask(outcome: TaskExecutionOutcome) {
@@ -102,18 +109,36 @@ class PendingTaskExecutor(
         cb?.invoke(outcome)
     }
 
+    private fun recordFailureAndMaybeStop(reason: String) {
+        consecutiveFailures++
+        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+            finishTask(TaskExecutionOutcome(success = false, reply = reason))
+        }
+    }
+
     private fun evaluateCurrentStep() {
         val task = activeTask ?: return
         val now = System.currentTimeMillis()
         if (waitDelayUntil > now) return
 
-        if (now - stepStartedAt > STEP_TIMEOUT_MS) {
-            finishTask(TaskExecutionOutcome(success = false, reply = timeoutReasonFor(task, currentStep)))
-            return
-        }
-
         val root = service.rootInActiveWindow
         val activePkg = (root?.packageName?.toString() ?: service.currentPackageName).orEmpty()
+
+        // If we already saw the target app and user pressed Home/Back or switched away manually -> stop silently!
+        if (task.targetPackages.isNotEmpty()) {
+            val inTarget = task.targetPackages.any { activePkg.equals(it, ignoreCase = true) }
+            if (inTarget) {
+                targetPackageSeen = true
+            } else if (targetPackageSeen && activePkg.isNotBlank() && activePkg != service.packageName) {
+                finishTask(TaskExecutionOutcome(success = false, reply = ""))
+                return
+            }
+        }
+
+        if (now - stepStartedAt > STEP_TIMEOUT_MS) {
+            finishTask(TaskExecutionOutcome(success = false, reply = ""))
+            return
+        }
 
         when (task.type) {
             PendingTaskType.YOUTUBE_SEARCH_PLAY -> evaluateYouTubeStep(task, root, activePkg)
@@ -211,18 +236,15 @@ class PendingTaskExecutor(
 
             PendingTaskStep.YT_TAP_FIRST_VIDEO -> {
                 val videoNode = findFirstYouTubeVideoNode(root)
-                val tapped = if (videoNode != null) {
-                    clickNodeOrParent(videoNode)
-                } else {
-                    tapFirstYouTubeFallbackCoordinate()
-                }
-                if (tapped) {
+                if (videoNode != null && clickNodeOrParent(videoNode)) {
                     finishTask(
                         TaskExecutionOutcome(
                             success = true,
                             reply = "YouTube par '${task.query}' play kar diya!"
                         )
                     )
+                } else {
+                    recordFailureAndMaybeStop("")
                 }
             }
 
@@ -247,6 +269,14 @@ class PendingTaskExecutor(
         }
 
         if (root == null) return
+
+        // Guard against WhatsApp multi-select ("1 selected" / "2 selected"): press Back once to clear selection
+        if (!clearedMultiSelectOnce && isWhatsAppMultiSelectActive(root)) {
+            clearedMultiSelectOnce = true
+            service.goBack()
+            waitDelayUntil = System.currentTimeMillis() + 450L
+            return
+        }
 
         when (currentStep) {
             PendingTaskStep.WA_CHECK_OPEN_CHAT_OR_SEARCH -> {
@@ -519,9 +549,13 @@ class PendingTaskExecutor(
 
     private fun findFirstYouTubeVideoNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val dm = service.resources.displayMetrics
-        val minY = (dm.heightPixels * 0.18f).toInt()
-        val maxY = (dm.heightPixels * 0.68f).toInt()
+        val minY = (dm.heightPixels * 0.16f).toInt()
+        val maxY = (dm.heightPixels * 0.78f).toInt()
         val rect = Rect()
+        val adKeywords = listOf(
+            "sponsored", "ad ", "install", "watch now", "bgmi air",
+            "play store", "download", "shop now", "learn more", "promoted", "get app"
+        )
 
         val all = collectAllNodes(root)
         return all.firstOrNull { node ->
@@ -530,21 +564,29 @@ class PendingTaskExecutor(
             val inBand = rect.top in minY..maxY && rect.height() > (dm.heightPixels * 0.08f)
             if (!inBand || !isNodeOrParentClickable(node)) return@firstOrNull false
             val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+            val txt = node.text?.toString()?.lowercase().orEmpty()
             val id = node.viewIdResourceName?.lowercase().orEmpty()
-            !desc.contains("ad ") &&
+            val rowContext = "$desc $txt ${collectSiblingContextText(node.parent)}"
+            val isAd = adKeywords.any { rowContext.contains(it) } ||
+                rowContext.contains("watch") && rowContext.contains("install")
+            !isAd &&
                 !desc.contains("search") &&
                 (desc.contains("ago") || desc.contains("views") || desc.contains("minutes") ||
                     desc.contains("seconds") || id.contains("thumbnail") || id.contains("video"))
         }
     }
 
-    private fun tapFirstYouTubeFallbackCoordinate(): Boolean {
-        val dm = service.resources.displayMetrics
-        val path = Path().apply {
-            moveTo(dm.widthPixels * 0.5f, dm.heightPixels * 0.34f)
+    private fun isWhatsAppMultiSelectActive(root: AccessibilityNodeInfo): Boolean {
+        val all = collectAllNodes(root)
+        val selectedRegex = Regex("""(?i)\b\d+\s+selected\b""")
+        return all.any { node ->
+            val id = node.viewIdResourceName?.lowercase().orEmpty()
+            val txt = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            id.contains("action_mode_bar") ||
+                selectedRegex.containsMatchIn(txt) ||
+                selectedRegex.containsMatchIn(desc)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
-        return service.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
     private fun findWhatsAppSearchInput(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -778,5 +820,6 @@ class PendingTaskExecutor(
     companion object {
         private const val POLL_INTERVAL_MS = 400L
         private const val STEP_TIMEOUT_MS = 8000L
+        private const val MAX_CONSECUTIVE_FAILURES = 2
     }
 }

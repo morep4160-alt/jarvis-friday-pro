@@ -51,7 +51,17 @@ class DeviceController(private val context: Context) {
             return handleVolume(lower)
         }
 
-        // Wi-Fi / Bluetooth / Brightness Panels
+        // Wi-Fi / Bluetooth / Mobile Data / Brightness Panels
+        if (lower.contains("mobile data") || lower.contains("cellular") || lower.contains("मोबाइल डेटा") || lower.contains("net panel")) {
+            val action = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Settings.Panel.ACTION_INTERNET_CONNECTIVITY
+            } else {
+                Settings.ACTION_DATA_ROAMING_SETTINGS
+            }
+            openSettingsIntent(action)
+            return CommandResult(handled = true, reply = "Mobile Data panel khol diya!", launchedExternalApp = true)
+        }
+
         if (lower.contains("wifi") || lower.contains("wi-fi") || lower.contains("वाईफाई") || lower.contains("internet panel")) {
             val action = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 Settings.Panel.ACTION_WIFI
@@ -68,8 +78,7 @@ class DeviceController(private val context: Context) {
         }
 
         if (lower.contains("brightness") || lower.contains("रोशनी") || lower.contains("ब्राइटनेस")) {
-            openSettingsIntent(Settings.ACTION_DISPLAY_SETTINGS)
-            return CommandResult(handled = true, reply = "Brightness/Display panel khol diya!", launchedExternalApp = true)
+            return handleBrightness(lower)
         }
 
         // Alarm
@@ -197,7 +206,7 @@ class DeviceController(private val context: Context) {
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(AlarmClock.EXTRA_HOUR, hour)
             putExtra(AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
-            putExtra(AlarmClock.EXTRA_MESSAGE, "Kairo Alarm")
+            putExtra(AlarmClock.EXTRA_MESSAGE, "Jarvis & Friday Alarm")
             putExtra(AlarmClock.EXTRA_SKIP_UI, false)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -213,6 +222,31 @@ class DeviceController(private val context: Context) {
         }
     }
 
+    private fun handleBrightness(lower: String): CommandResult {
+        val up = lower.contains("up") || lower.contains("badhao") || lower.contains("jyada") || lower.contains("full") || lower.contains("बढ़ाओ")
+        val down = lower.contains("down") || lower.contains("kam") || lower.contains("low") || lower.contains("कम")
+
+        if (Settings.System.canWrite(context)) {
+            try {
+                val cr = context.contentResolver
+                val cur = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, 128)
+                val target = when {
+                    up -> (cur + 64).coerceAtMost(255)
+                    down -> (cur - 64).coerceAtLeast(10)
+                    else -> cur
+                }
+                if (up || down) {
+                    Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, target)
+                    val pct = (target * 100) / 255
+                    return CommandResult(handled = true, reply = "Brightness $pct% par set kar di!")
+                }
+            } catch (_: Exception) {
+            }
+        }
+        openSettingsIntent(Settings.ACTION_DISPLAY_SETTINGS)
+        return CommandResult(handled = true, reply = "Brightness/Display panel khol diya!", launchedExternalApp = true)
+    }
+
     private fun handleTimer(lower: String): CommandResult {
         val numMatch = Regex("""(\d+)\s*(min|minute|minutes|sec|second|seconds|hr|hour|hours|घंटा|मिनट)?""").find(lower)
         val value = numMatch?.groupValues?.get(1)?.toIntOrNull() ?: 5
@@ -226,7 +260,7 @@ class DeviceController(private val context: Context) {
 
         val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
             putExtra(AlarmClock.EXTRA_LENGTH, seconds)
-            putExtra(AlarmClock.EXTRA_MESSAGE, "Kairo Timer")
+            putExtra(AlarmClock.EXTRA_MESSAGE, "Jarvis & Friday Timer")
             putExtra(AlarmClock.EXTRA_SKIP_UI, false)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
