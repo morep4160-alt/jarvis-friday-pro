@@ -28,8 +28,7 @@ class ContinuousVoiceController(
     private var speechRecognizer: SpeechRecognizer? = null
     private var isActive = false
     private var isListeningNow = false
-    private var autoRestart = true
-    private var consecutiveErrors = 0
+    private var followUpMode = false
 
     fun hasAudioPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
@@ -40,22 +39,28 @@ class ContinuousVoiceController(
 
     fun isRunning(): Boolean = isActive
 
-    fun startLoop(continuous: Boolean = true) {
+    fun isListeningNow(): Boolean = isListeningNow
+
+    fun setFollowUpMode(enabled: Boolean) {
+        followUpMode = enabled
+    }
+
+    fun startLoop(continuous: Boolean = false) {
         if (!hasAudioPermission()) {
             listener.onListeningError("Microphone permission needed", recoverable = false)
             return
         }
-        autoRestart = continuous
+        followUpMode = continuous
         isActive = true
-        consecutiveErrors = 0
-        mainHandler.post { beginListeningInternal() }
+        runOnMain { beginListeningInternal() }
     }
 
     fun stopLoop() {
         isActive = false
         isListeningNow = false
-        mainHandler.removeCallbacksAndMessages(null)
-        mainHandler.post {
+        followUpMode = false
+        runOnMain {
+            mainHandler.removeCallbacksAndMessages(null)
             try {
                 speechRecognizer?.stopListening()
                 speechRecognizer?.cancel()
@@ -64,20 +69,10 @@ class ContinuousVoiceController(
         }
     }
 
-    fun resumeAfterSpeech(delayMs: Long = 350L) {
-        if (!isActive || !autoRestart) return
-        mainHandler.removeCallbacksAndMessages(null)
-        mainHandler.postDelayed({
-            if (isActive && autoRestart) {
-                beginListeningInternal()
-            }
-        }, delayMs)
-    }
-
     fun pauseForSpeech() {
         isListeningNow = false
-        mainHandler.removeCallbacksAndMessages(null)
-        mainHandler.post {
+        runOnMain {
+            mainHandler.removeCallbacksAndMessages(null)
             try {
                 speechRecognizer?.cancel()
             } catch (_: Exception) {
@@ -85,8 +80,44 @@ class ContinuousVoiceController(
         }
     }
 
+    fun pauseAndReleaseRecognizer() {
+        isActive = false
+        isListeningNow = false
+        runOnMain {
+            mainHandler.removeCallbacksAndMessages(null)
+            try {
+                speechRecognizer?.cancel()
+                speechRecognizer?.destroy()
+            } catch (_: Exception) {
+            }
+            speechRecognizer = null
+        }
+    }
+
+    fun resumeAfterSpeech(delayMs: Long = 350L) {
+        if (!hasAudioPermission()) return
+        isActive = true
+        runOnMain {
+            mainHandler.removeCallbacksAndMessages(null)
+            mainHandler.postDelayed({
+                if (isActive) {
+                    beginListeningInternal()
+                }
+            }, delayMs)
+        }
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
     private fun ensureRecognizer(): SpeechRecognizer? {
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            isActive = false
             listener.onListeningError("Speech recognition not available on this device", false)
             return null
         }
@@ -121,20 +152,11 @@ class ContinuousVoiceController(
             recognizer.startListening(intent)
             isListeningNow = true
             listener.onListeningStarted()
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             isListeningNow = false
-            scheduleRestartIfNeeded(900L)
+            isActive = false
+            listener.onListeningError("Mic start nahi ho paaya", recoverable = true)
         }
-    }
-
-    private fun scheduleRestartIfNeeded(delayMs: Long) {
-        if (!isActive || !autoRestart) return
-        mainHandler.removeCallbacksAndMessages(null)
-        mainHandler.postDelayed({
-            if (isActive && autoRestart) {
-                beginListeningInternal()
-            }
-        }, delayMs)
     }
 
     private val recognitionListener = object : RecognitionListener {
@@ -156,56 +178,41 @@ class ContinuousVoiceController(
 
         override fun onError(error: Int) {
             isListeningNow = false
-            val isTimeoutOrNoMatch = error == SpeechRecognizer.ERROR_NO_MATCH ||
-                error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-
             if (!isActive) return
 
-            if (isTimeoutOrNoMatch) {
-                consecutiveErrors = 0
-                if (autoRestart) {
-                    scheduleRestartIfNeeded(450L)
-                } else {
-                    listener.onListeningError("No speech detected", recoverable = true)
-                }
-                return
-            }
-
+            // Strict half-duplex discipline: NEVER auto-loop infinitely on timeout/no-match/idle!
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                 isActive = false
+                followUpMode = false
                 listener.onListeningError("Microphone permission denied", recoverable = false)
                 return
             }
 
-            consecutiveErrors++
-            val backoff = (600L * consecutiveErrors.coerceAtMost(5))
-            if (autoRestart && consecutiveErrors <= 8) {
-                scheduleRestartIfNeeded(backoff)
-            } else {
-                val msg = when (error) {
-                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                        "Network error during voice capture"
-                    SpeechRecognizer.ERROR_AUDIO -> "Audio recording error"
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Recognizer busy, retrying..."
-                    else -> "Voice recognition paused"
-                }
-                listener.onListeningError(msg, recoverable = true)
-                if (autoRestart) {
-                    consecutiveErrors = 0
-                    scheduleRestartIfNeeded(1800L)
-                }
+            isActive = false
+            val msg = when (error) {
+                SpeechRecognizer.ERROR_NO_MATCH,
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Mic off (no speech)"
+                SpeechRecognizer.ERROR_NETWORK,
+                SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network error during voice capture"
+                SpeechRecognizer.ERROR_AUDIO -> "Audio recording error"
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Recognizer busy"
+                else -> "Mic off"
             }
+            listener.onListeningError(msg, recoverable = true)
         }
 
         override fun onResults(results: Bundle?) {
             isListeningNow = false
-            consecutiveErrors = 0
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val best = matches?.firstOrNull()?.trim().orEmpty()
             if (best.isNotEmpty()) {
+                if (!followUpMode) {
+                    isActive = false
+                }
                 listener.onFinalResult(best)
-            } else if (isActive && autoRestart) {
-                scheduleRestartIfNeeded(350L)
+            } else {
+                isActive = false
+                listener.onListeningError("Mic off (no speech)", recoverable = true)
             }
         }
 
@@ -222,7 +229,7 @@ class ContinuousVoiceController(
 
     fun destroy() {
         stopLoop()
-        mainHandler.post {
+        runOnMain {
             try {
                 speechRecognizer?.destroy()
             } catch (_: Exception) {

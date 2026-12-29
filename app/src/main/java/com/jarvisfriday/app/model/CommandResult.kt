@@ -6,10 +6,11 @@ data class CommandResult(
     val personaOverride: Persona? = null,
     val audioBase64: String? = null,
     val shouldSleep: Boolean = false,
-    val shouldContinueListening: Boolean = true,
+    val shouldContinueListening: Boolean = false,
     val launchedExternalApp: Boolean = false,
     val triggerDualDiscussionTopic: String? = null,
     val keepScreenOnChanged: Boolean? = null,
     val sleepTimerMinutes: Int? = null,
-    val pendingConfirmation: PendingConfirmation? = null
+    val pendingConfirmation: PendingConfirmation? = null,
+    val awaitingSlotInput: Boolean = false
 )

@@ -30,6 +30,7 @@ class SettingsActivity : AppCompatActivity() {
         binding.switchShakeWake.isChecked = prefs.shakeToWakeEnabled
         binding.switchKeepScreenOn.isChecked = prefs.keepScreenOn
         binding.switchBatteryAlerts.isChecked = prefs.batteryAlertsEnabled
+        binding.switchWaConfirm.isChecked = prefs.requireWhatsAppSendConfirm
 
         binding.btnSaveSettings.setOnClickListener {
             prefs.groqApiKey = binding.etGroqKey.text?.toString().orEmpty()
@@ -37,6 +38,7 @@ class SettingsActivity : AppCompatActivity() {
             prefs.shakeToWakeEnabled = binding.switchShakeWake.isChecked
             prefs.keepScreenOn = binding.switchKeepScreenOn.isChecked
             prefs.batteryAlertsEnabled = binding.switchBatteryAlerts.isChecked
+            prefs.requireWhatsAppSendConfirm = binding.switchWaConfirm.isChecked
             Toast.makeText(this, "Settings saved!", Toast.LENGTH_SHORT).show()
         }
 

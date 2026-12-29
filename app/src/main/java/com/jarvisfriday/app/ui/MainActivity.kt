@@ -22,6 +22,7 @@ import com.jarvisfriday.app.R
 import com.jarvisfriday.app.ai.AiRouter
 import com.jarvisfriday.app.ai.DualAgentOrchestrator
 import com.jarvisfriday.app.automation.CommandProcessor
+import com.jarvisfriday.app.automation.ConversationTaskManager
 import com.jarvisfriday.app.data.AppPreferences
 import com.jarvisfriday.app.data.ChatHistoryStore
 import com.jarvisfriday.app.data.CountdownStore
@@ -63,6 +64,8 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
     private var activePersona: Persona = Persona.JARVIS
     private var currentState: AssistantState = AssistantState.IDLE
     private var isBatteryReceiverRegistered = false
+    private var isActivityResumed = false
+    private var explicitFollowUpRequested = false
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -155,7 +158,19 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
         }
 
         binding.orbView.setOnClickListener { toggleHandsFree() }
-        binding.btnMic.setOnClickListener { toggleHandsFree() }
+        binding.btnMic.setOnClickListener {
+            val nextAuto = !prefs.continuousHandsFree
+            prefs.continuousHandsFree = nextAuto
+            explicitFollowUpRequested = nextAuto
+            voiceController.setFollowUpMode(nextAuto)
+            updateQuickActionPills()
+            if (nextAuto && !voiceController.isRunning()) {
+                ensureMicAndListen()
+            } else if (!nextAuto && voiceController.isRunning()) {
+                voiceController.stopLoop()
+                updateStateUi(AssistantState.IDLE)
+            }
+        }
 
         binding.btnDiscuss.setOnClickListener {
             val typed = binding.etMessage.text?.toString()?.trim().orEmpty()
@@ -249,12 +264,12 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
     }
 
     private fun updateQuickActionPills() {
-        val running = voiceController.isRunning()
-        val autoColor = if (running) Color.parseColor("#00E676") else Color.parseColor("#64748B")
+        val autoActive = prefs.continuousHandsFree
+        val autoColor = if (autoActive) Color.parseColor("#00E676") else Color.parseColor("#64748B")
         binding.autoDot.background = circleDrawable(autoColor)
-        binding.tvAutoLabel.text = if (running) "AUTO ON" else "AUTO OFF"
+        binding.tvAutoLabel.text = if (autoActive) "AUTO ON" else "AUTO OFF"
         binding.tvAutoLabel.setTextColor(
-            if (running) Color.parseColor("#00E676") else Color.parseColor("#94A3B8")
+            if (autoActive) Color.parseColor("#00E676") else Color.parseColor("#94A3B8")
         )
         binding.btnToggleOrb.setTextColor(
             if (FloatingJarvisService.isRunning) activePersona.accentColor else Color.parseColor("#94A3B8")
@@ -271,12 +286,16 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
     private fun toggleHandsFree() {
         if (voicePlayer.isSpeaking()) {
             voicePlayer.stop()
+            explicitFollowUpRequested = true
             ensureMicAndListen()
             return
         }
         if (voiceController.isRunning()) {
-            goToSleep()
+            explicitFollowUpRequested = false
+            voiceController.stopLoop()
+            updateStateUi(AssistantState.IDLE)
         } else {
+            explicitFollowUpRequested = true
             ensureMicAndListen()
         }
     }
@@ -302,10 +321,21 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
     }
 
     private fun goToSleep() {
+        explicitFollowUpRequested = false
+        ConversationTaskManager.clearAll()
         voiceController.stopLoop()
         voicePlayer.stop()
         audioCue.playSleepTone()
         updateStateUi(AssistantState.SLEEP)
+    }
+
+    private fun notifyOrbExecuting() {
+        if (FloatingJarvisService.isRunning) {
+            val intent = Intent(this, FloatingJarvisService::class.java).apply {
+                action = FloatingJarvisService.ACTION_SET_EXECUTING
+            }
+            startService(intent)
+        }
     }
 
     private fun toggleFloatingOrbService() {
@@ -362,7 +392,18 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
                 return@launch
             }
 
-            val result = commandProcessor.process(text, activePersona, history)
+            val result = commandProcessor.process(
+                rawInput = text,
+                activePersona = activePersona,
+                history = history,
+                onAppTaskExecuting = {
+                    runOnUiThread {
+                        ensureFloatingOrbIfAllowed()
+                        updateStateUi(AssistantState.EXECUTING)
+                        notifyOrbExecuting()
+                    }
+                }
+            )
             result.personaOverride?.let {
                 activePersona = it
                 prefs.activePersona = it
@@ -387,33 +428,63 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
                 scrollToBottom()
             }
 
+            val shouldFollowUp = result.awaitingSlotInput ||
+                ConversationTaskManager.isAwaitingInput() ||
+                (prefs.continuousHandsFree && explicitFollowUpRequested && result.shouldContinueListening)
+
+            // If MainActivity went to background (e.g. external app opened), delegate speech & mic follow-up to FloatingJarvisService
+            if (!isActivityResumed && FloatingJarvisService.isRunning) {
+                val speakIntent = Intent(this@MainActivity, FloatingJarvisService::class.java).apply {
+                    action = FloatingJarvisService.ACTION_SPEAK_RESULT
+                    putExtra(FloatingJarvisService.EXTRA_SPEAK_TEXT, result.reply)
+                    putExtra(FloatingJarvisService.EXTRA_AUDIO_B64, result.audioBase64)
+                    putExtra(FloatingJarvisService.EXTRA_SHOULD_SLEEP, result.shouldSleep)
+                    putExtra(FloatingJarvisService.EXTRA_FOLLOW_UP, shouldFollowUp)
+                }
+                startService(speakIntent)
+                return@launch
+            }
+
             if (result.shouldSleep) {
+                voiceController.pauseForSpeech()
                 voicePlayer.speak(
                     text = result.reply,
                     persona = activePersona,
                     audioBase64 = result.audioBase64,
-                    onStart = { updateStateUi(AssistantState.SPEAKING) },
+                    onStart = {
+                        voiceController.pauseForSpeech()
+                        updateStateUi(AssistantState.SPEAKING)
+                    },
                     onComplete = { goToSleep() }
                 )
                 return@launch
             }
 
             if (result.reply.isNotBlank()) {
+                voiceController.pauseForSpeech()
                 voicePlayer.speak(
                     text = result.reply,
                     persona = activePersona,
                     audioBase64 = result.audioBase64,
-                    onStart = { updateStateUi(AssistantState.SPEAKING) },
+                    onStart = {
+                        voiceController.pauseForSpeech()
+                        updateStateUi(AssistantState.SPEAKING)
+                    },
                     onComplete = {
-                        if (voiceController.isRunning() && result.shouldContinueListening) {
-                            updateStateUi(AssistantState.LISTENING)
-                            voiceController.resumeAfterSpeech(380L)
+                        val reopenNow = ConversationTaskManager.isAwaitingInput() ||
+                            result.awaitingSlotInput ||
+                            (prefs.continuousHandsFree && explicitFollowUpRequested && result.shouldContinueListening)
+                        if (reopenNow && isActivityResumed) {
+                            voiceController.setFollowUpMode(prefs.continuousHandsFree)
+                            voiceController.resumeAfterSpeech(350L)
                         } else {
+                            explicitFollowUpRequested = false
                             updateStateUi(AssistantState.IDLE)
                         }
                     }
                 )
             } else {
+                explicitFollowUpRequested = false
                 updateStateUi(AssistantState.IDLE)
             }
         }
@@ -435,21 +506,25 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
         if (index >= turns.size) {
             activePersona = prefs.activePersona
             applyPersonaTheme()
-            if (voiceController.isRunning()) {
-                updateStateUi(AssistantState.LISTENING)
-                voiceController.resumeAfterSpeech(420L)
+            if ((ConversationTaskManager.isAwaitingInput() || (prefs.continuousHandsFree && explicitFollowUpRequested)) && isActivityResumed) {
+                voiceController.resumeAfterSpeech(350L)
             } else {
+                explicitFollowUpRequested = false
                 updateStateUi(AssistantState.IDLE)
             }
             return
         }
         val turn = turns[index]
         binding.orbView.setPersona(turn.persona)
+        voiceController.pauseForSpeech()
         voicePlayer.speak(
             text = turn.text,
             persona = turn.persona,
             audioBase64 = turn.audioBase64,
-            onStart = { updateStateUi(AssistantState.SPEAKING) },
+            onStart = {
+                voiceController.pauseForSpeech()
+                updateStateUi(AssistantState.SPEAKING)
+            },
             onComplete = { playDiscussionTurnsSequentially(turns, index + 1) }
         )
     }
@@ -474,6 +549,11 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
                 "Soch raha hoon..."
             } else {
                 "Soch rahi hoon..."
+            }
+            AssistantState.EXECUTING -> if (activePersona == Persona.JARVIS) {
+                "Task execute kar raha hoon..."
+            } else {
+                "Task execute kar rahi hoon..."
             }
             AssistantState.SPEAKING -> if (activePersona == Persona.JARVIS) {
                 "JARVIS bol raha hai..."
@@ -552,11 +632,12 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
 
     override fun onListeningError(message: String, recoverable: Boolean) {
         runOnUiThread {
+            explicitFollowUpRequested = false
             if (!recoverable) {
                 updateStateUi(AssistantState.SLEEP)
                 Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
             } else {
-                binding.tvState.text = message
+                updateStateUi(AssistantState.IDLE)
             }
         }
     }
@@ -567,6 +648,7 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
 
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         activePersona = prefs.activePersona
         applyPersonaTheme()
         applyKeepScreenOn(prefs.keepScreenOn)
@@ -579,7 +661,21 @@ class MainActivity : AppCompatActivity(), ContinuousVoiceController.Listener {
     }
 
     override fun onPause() {
+        isActivityResumed = false
         shakeDetector.stop()
+
+        // Strict single-owner handoff: destroy MainActivity SpeechRecognizer and pass ownership to FloatingJarvisService
+        val hadActiveMic = voiceController.isRunning()
+        voiceController.pauseAndReleaseRecognizer()
+        updateStateUi(AssistantState.IDLE)
+
+        if (FloatingJarvisService.isRunning && (hadActiveMic || ConversationTaskManager.isAwaitingInput())) {
+            val handoffIntent = Intent(this, FloatingJarvisService::class.java).apply {
+                action = FloatingJarvisService.ACTION_HANDOFF_LISTEN
+            }
+            startService(handoffIntent)
+        }
+
         if (isBatteryReceiverRegistered) {
             try {
                 unregisterReceiver(batteryReceiver)

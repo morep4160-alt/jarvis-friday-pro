@@ -37,7 +37,9 @@ object DevanagariAliases {
         "ola" to listOf("ओला"),
         "rapido" to listOf("रैपिडो"),
         "meesho" to listOf("मीशो"),
-        "chatgpt" to listOf("चैटजीपीटी")
+        "chatgpt" to listOf("चैटजीपीटी", "chat gpt"),
+        "gemini" to listOf("जेमिनी", "bard"),
+        "perplexity" to listOf("परप्लेक्सिटी")
     )
 
     fun resolveAliasQuery(rawQuery: String): String {

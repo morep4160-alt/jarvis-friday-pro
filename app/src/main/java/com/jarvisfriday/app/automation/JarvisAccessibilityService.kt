@@ -2,6 +2,9 @@ package com.jarvisfriday.app.automation
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Path
 import android.os.Build
 import android.os.Bundle
@@ -9,9 +12,12 @@ import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.jarvisfriday.app.model.PendingTask
+import com.jarvisfriday.app.model.TaskExecutionOutcome
 
 class JarvisAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val pendingTaskExecutor = PendingTaskExecutor(this)
 
     @Volatile
     var currentPackageName: String? = null
@@ -27,15 +33,21 @@ class JarvisAccessibilityService : AccessibilityService() {
         if (!pkg.isNullOrBlank()) {
             currentPackageName = pkg
         }
+        pendingTaskExecutor.onAccessibilityEvent(event)
     }
 
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        pendingTaskExecutor.cancelActiveTask("Accessibility service band ho gayi.")
         if (instance === this) {
             instance = null
         }
         super.onDestroy()
+    }
+
+    fun executePendingTask(task: PendingTask, onComplete: (TaskExecutionOutcome) -> Unit) {
+        pendingTaskExecutor.startTask(task, onComplete)
     }
 
     fun readScreenText(maxChars: Int = 1800): String {
@@ -91,10 +103,23 @@ class JarvisAccessibilityService : AccessibilityService() {
         val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             ?: findEditableNode(root)
             ?: return false
+        focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        focused.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        return focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        val setOk = focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        focused.refresh()
+        if (setOk && focused.text?.toString()?.contains(text, ignoreCase = true) == true) {
+            return true
+        }
+        return try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("jarvis_input", text))
+            focused.performAction(AccessibilityNodeInfo.ACTION_PASTE) || setOk
+        } catch (_: Exception) {
+            setOk
+        }
     }
 
     fun clickWhatsAppSendButton(): Boolean {

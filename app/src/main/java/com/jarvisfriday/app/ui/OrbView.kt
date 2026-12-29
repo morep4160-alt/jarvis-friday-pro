@@ -91,11 +91,11 @@ class OrbView @JvmOverloads constructor(
     fun setAssistantState(newState: AssistantState) {
         state = newState
         animator.duration = when (state) {
-            AssistantState.LISTENING -> 2000L
-            AssistantState.THINKING -> 1400L
+            AssistantState.LISTENING -> 1900L
+            AssistantState.THINKING, AssistantState.EXECUTING -> 1300L
             AssistantState.SPEAKING -> 1700L
             AssistantState.SLEEP -> 5200L
-            AssistantState.IDLE -> 3600L
+            AssistantState.IDLE -> 4400L
         }
         invalidate()
     }
@@ -123,12 +123,12 @@ class OrbView @JvmOverloads constructor(
         val sg = Color.green(secondary)
         val sb = Color.blue(secondary)
 
-        val isSleep = state == AssistantState.SLEEP
+        val isDim = state == AssistantState.SLEEP || state == AssistantState.IDLE
         val activeBoost = when (state) {
-            AssistantState.LISTENING -> 0.06f + audioLevel * 0.12f
+            AssistantState.LISTENING -> 0.08f + audioLevel * 0.14f
             AssistantState.SPEAKING -> 0.06f + 0.03f * sin(phase * 3f)
-            AssistantState.THINKING -> 0.04f
-            AssistantState.IDLE -> 0.025f
+            AssistantState.THINKING, AssistantState.EXECUTING -> 0.06f
+            AssistantState.IDLE -> 0.015f
             AssistantState.SLEEP -> 0.01f
         }
         val baseOrbR = maxR * (0.48f + sin(phase) * activeBoost * 0.45f)
@@ -138,8 +138,8 @@ class OrbView @JvmOverloads constructor(
         glowPaint.shader = RadialGradient(
             cx, cy, glowR,
             intArrayOf(
-                Color.argb(if (isSleep) 42 else 115, pr, pg, pb),
-                Color.argb(if (isSleep) 16 else 48, sr, sg, sb),
+                Color.argb(if (isDim) 36 else 125, pr, pg, pb),
+                Color.argb(if (isDim) 14 else 52, sr, sg, sb),
                 Color.TRANSPARENT
             ),
             floatArrayOf(0.22f, 0.58f, 1f),
@@ -153,7 +153,7 @@ class OrbView @JvmOverloads constructor(
             val drift = sin(phase + idx * 1.1f) * maxR * 0.012f
             val r = maxR * scale + drift
             concentricPaint.strokeWidth = maxR * (0.012f - idx * 0.002f)
-            val alpha = if (isSleep) 24 else (75 - idx * 20)
+            val alpha = if (isDim) 26 else (85 - idx * 20)
             concentricPaint.color = Color.argb(alpha, pr, pg, pb)
             canvas.drawCircle(cx, cy, r, concentricPaint)
         }
@@ -162,8 +162,8 @@ class OrbView @JvmOverloads constructor(
         corePaint.shader = RadialGradient(
             cx, cy, baseOrbR * 1.08f,
             intArrayOf(
-                Color.argb(if (isSleep) 65 else 155, sr, sg, sb),
-                Color.argb(if (isSleep) 45 else 120, pr, pg, pb),
+                Color.argb(if (isDim) 55 else 155, sr, sg, sb),
+                Color.argb(if (isDim) 38 else 120, pr, pg, pb),
                 Color.argb(12, 0, 0, 0)
             ),
             floatArrayOf(0.0f, 0.58f, 1.0f),
@@ -182,7 +182,7 @@ class OrbView @JvmOverloads constructor(
             amp = baseOrbR * (0.09f + activeBoost * 0.55f),
             phaseOffset = phase,
             strokePx = maxR * 0.022f,
-            alpha = if (isSleep) 90 else 210
+            alpha = if (isDim) 80 else 215
         )
         drawPlasmaRibbon(
             canvas = canvas,
@@ -194,7 +194,7 @@ class OrbView @JvmOverloads constructor(
             amp = baseOrbR * (0.08f + activeBoost * 0.45f),
             phaseOffset = -phase * 1.25f + 1.1f,
             strokePx = maxR * 0.019f,
-            alpha = if (isSleep) 70 else 190
+            alpha = if (isDim) 62 else 195
         )
         drawPlasmaRibbon(
             canvas = canvas,
@@ -206,11 +206,11 @@ class OrbView @JvmOverloads constructor(
             amp = baseOrbR * (0.06f + activeBoost * 0.35f),
             phaseOffset = phase * 1.6f + 2.4f,
             strokePx = maxR * 0.013f,
-            alpha = if (isSleep) 55 else 165
+            alpha = if (isDim) 50 else 170
         )
 
         // 5. Floating luminous micro-particles along outer aura
-        if (!isSleep) {
+        if (!isDim) {
             for (i in 0 until 8) {
                 val angle = phase * (if (i % 2 == 0) 0.7f else -0.5f) + i * (PI.toFloat() * 2f / 8f)
                 val dist = baseOrbR * (1.06f + 0.14f * sin(phase * 2f + i))
@@ -223,7 +223,7 @@ class OrbView @JvmOverloads constructor(
         }
 
         // 6. Central audio waveform bars
-        drawWaveformBars(canvas, cx, cy, baseOrbR, primary, highlight, isSleep)
+        drawWaveformBars(canvas, cx, cy, baseOrbR, primary, highlight, isDim)
     }
 
     private fun drawPlasmaRibbon(
@@ -285,10 +285,10 @@ class OrbView @JvmOverloads constructor(
             val distFromCenter = abs(i - halfCount).toFloat() / halfCount
             val envelope = 1f - distFromCenter * 0.68f
             val dynamicAmp = when (state) {
-                AssistantState.LISTENING -> (0.28f + audioLevel * 0.72f) * abs(sin(phase * 3.5f + i * 0.65f))
+                AssistantState.LISTENING -> (0.30f + audioLevel * 0.70f) * abs(sin(phase * 3.5f + i * 0.65f))
                 AssistantState.SPEAKING -> (0.35f + 0.65f * abs(sin(phase * 4.2f + i * 0.8f)))
-                AssistantState.THINKING -> (0.20f + 0.35f * abs(sin(phase * 2.5f + i * 0.5f)))
-                AssistantState.IDLE -> (0.14f + 0.16f * abs(sin(phase * 1.4f + i * 0.6f)))
+                AssistantState.THINKING, AssistantState.EXECUTING -> (0.24f + 0.42f * abs(sin(phase * 2.8f + i * 0.5f)))
+                AssistantState.IDLE -> (0.10f + 0.10f * abs(sin(phase * 1.1f + i * 0.6f)))
                 AssistantState.SLEEP -> 0.08f
             }
             val barH = orbR * (0.10f + 0.62f * envelope * dynamicAmp)
@@ -299,7 +299,7 @@ class OrbView @JvmOverloads constructor(
             val useHighlight = i in (halfCount - 2)..(halfCount + 2)
             val color = if (useHighlight) highlight else primary
             waveBarPaint.color = Color.argb(
-                if (isSleep) 70 else 225,
+                if (isSleep) 75 else 225,
                 Color.red(color),
                 Color.green(color),
                 Color.blue(color)
@@ -310,12 +310,7 @@ class OrbView @JvmOverloads constructor(
 
     private fun paletteForState(): Triple<Int, Int, Int> {
         return when (state) {
-            AssistantState.LISTENING -> Triple(
-                Color.parseColor("#00E676"),
-                Color.parseColor("#06B6D4"),
-                Color.parseColor("#A7F3D0")
-            )
-            AssistantState.THINKING -> Triple(
+            AssistantState.THINKING, AssistantState.EXECUTING -> Triple(
                 Color.parseColor("#FFB300"),
                 Color.parseColor("#F97316"),
                 Color.parseColor("#FDE68A")
@@ -325,7 +320,7 @@ class OrbView @JvmOverloads constructor(
                 Color.parseColor("#334155"),
                 Color.parseColor("#94A3B8")
             )
-            AssistantState.IDLE, AssistantState.SPEAKING -> {
+            AssistantState.IDLE, AssistantState.LISTENING, AssistantState.SPEAKING -> {
                 if (persona == Persona.JARVIS) {
                     Triple(
                         Color.parseColor("#00E5FF"),

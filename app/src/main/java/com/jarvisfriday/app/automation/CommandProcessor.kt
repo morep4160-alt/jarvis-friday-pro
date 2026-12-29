@@ -1,6 +1,7 @@
 package com.jarvisfriday.app.automation
 
 import android.content.Context
+import android.content.Intent
 import com.jarvisfriday.app.ai.AiRouter
 import com.jarvisfriday.app.ai.CurrencyClient
 import com.jarvisfriday.app.ai.DualAgentOrchestrator
@@ -15,11 +16,17 @@ import com.jarvisfriday.app.data.NotesStore
 import com.jarvisfriday.app.data.SmartDataExporter
 import com.jarvisfriday.app.data.TodoStore
 import com.jarvisfriday.app.model.CommandResult
+import com.jarvisfriday.app.model.ConversationTaskState
 import com.jarvisfriday.app.model.PendingConfirmation
+import com.jarvisfriday.app.model.PendingTask
+import com.jarvisfriday.app.model.PendingTaskType
 import com.jarvisfriday.app.model.Persona
+import com.jarvisfriday.app.model.TaskExecutionOutcome
 import com.jarvisfriday.app.voice.PersonaSwitchDetector
 import com.jarvisfriday.app.voice.StopPhraseDetector
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.Locale
+import kotlin.coroutines.resume
 
 class CommandProcessor(
     private val context: Context,
@@ -33,6 +40,7 @@ class CommandProcessor(
     private val aiRouter: AiRouter
 ) {
     private val appScanner = AppScanner(context)
+    private val compoundParser = CompoundCommandParser(appScanner)
     private val whatsAppController = WhatsAppController(context)
     private val youTubeController = YouTubeController(context)
     private val deviceController = DeviceController(context)
@@ -43,13 +51,11 @@ class CommandProcessor(
     private val currencyClient = CurrencyClient()
     private val summaryExporter = SmartDataExporter(context)
 
-    @Volatile
-    private var pendingConfirmation: PendingConfirmation? = null
-
     suspend fun process(
         rawInput: String,
         activePersona: Persona,
-        history: List<Pair<String, String>>
+        history: List<Pair<String, String>>,
+        onAppTaskExecuting: (() -> Unit)? = null
     ): CommandResult {
         val text = rawInput.trim()
         val lower = text.lowercase()
@@ -59,40 +65,32 @@ class CommandProcessor(
         }
 
         // 1. Handle active confirmation gate (e.g. WhatsApp Send or risky tap)
-        pendingConfirmation?.let { pending ->
-            if (System.currentTimeMillis() - pending.createdAt < 45_000L) {
-                if (StopPhraseDetector.isConfirmationYes(lower)) {
-                    pendingConfirmation = null
-                    return when (pending.type) {
-                        WhatsAppController.CONFIRM_WHATSAPP_SEND ->
-                            whatsAppController.executeConfirmedSend()
-                        CONFIRM_RISKY_TAP -> {
-                            val acc = JarvisAccessibilityService.instance
-                            val res = acc?.tapByText(pending.payload, bypassConfirmCheck = true)
-                            CommandResult(
-                                handled = true,
-                                reply = res?.second ?: "Accessibility service unavailable."
-                            )
-                        }
-                        else -> CommandResult(handled = true, reply = "Confirmed!")
+        ConversationTaskManager.getPendingConfirmation()?.let { pending ->
+            if (StopPhraseDetector.isConfirmationYes(lower)) {
+                ConversationTaskManager.setPendingConfirmation(null)
+                return when (pending.type) {
+                    WhatsAppController.CONFIRM_WHATSAPP_SEND ->
+                        whatsAppController.executeConfirmedSend()
+                    CONFIRM_RISKY_TAP -> {
+                        val acc = JarvisAccessibilityService.instance
+                        val res = acc?.tapByText(pending.payload, bypassConfirmCheck = true)
+                        CommandResult(
+                            handled = true,
+                            reply = res?.second ?: "Accessibility permission band hai."
+                        )
                     }
+                    else -> CommandResult(handled = true, reply = "Confirmed!")
                 }
-                if (StopPhraseDetector.isConfirmationNo(lower)) {
-                    pendingConfirmation = null
-                    return CommandResult(handled = true, reply = "Theek hai, cancel kar diya.")
-                }
-            } else {
-                pendingConfirmation = null
+            }
+            if (StopPhraseDetector.isConfirmationNo(lower)) {
+                ConversationTaskManager.setPendingConfirmation(null)
+                return CommandResult(handled = true, reply = "Theek hai, cancel kar diya.")
             }
         }
 
-        // 2. Creator identity (explicit requirement: Pawan Mourya)
-        if (PromptSanitizer.isCreatorQuestion(text)) {
-            return CommandResult(handled = true, reply = PromptSanitizer.creatorReply(activePersona))
-        }
-
-        // 3. Sleep / Stop phrases
+        // 2. Sleep / Stop phrases (always clear any pending slot)
         if (StopPhraseDetector.isStopCommand(text)) {
+            ConversationTaskManager.clearAll()
             val sleepMsg = if (activePersona == Persona.JARVIS) {
                 "Theek hai bhai, so raha hoon. Jab zaroorat ho tap ya shake kar dena!"
             } else {
@@ -106,7 +104,32 @@ class CommandProcessor(
             )
         }
 
-        // 4. Sleep Timer
+        // 3. Cancel / Reset active multi-turn slot filling
+        if (ConversationTaskManager.currentState() != ConversationTaskState.IDLE && isCancelPhrase(lower)) {
+            ConversationTaskManager.clear()
+            return CommandResult(handled = true, reply = "Theek hai, cancel kar diya.")
+        }
+
+        // 4. Global instant navigation / Shorts swipe (never swallow as slot input)
+        if (isGlobalQuickCommand(lower)) {
+            youTubeController.tryHandle(text)?.let { return it }
+            handleAccessibilityCommand(text, lower)?.let {
+                if (it.pendingConfirmation != null) {
+                    ConversationTaskManager.setPendingConfirmation(it.pendingConfirmation)
+                }
+                return it
+            }
+        }
+
+        // 5. Multi-turn slot filling (NO MORE LOOPS!)
+        handleActiveSlotState(text, onAppTaskExecuting)?.let { return it }
+
+        // 6. Creator identity (explicit requirement: Pawan Mourya)
+        if (PromptSanitizer.isCreatorQuestion(text)) {
+            return CommandResult(handled = true, reply = PromptSanitizer.creatorReply(activePersona))
+        }
+
+        // 7. Sleep Timer
         if (lower.contains("sleep timer") || (lower.contains("minute baad") && lower.contains("so"))) {
             val mins = Regex("""(\d{1,3})""").find(lower)?.groupValues?.get(1)?.toIntOrNull() ?: 15
             return CommandResult(
@@ -116,7 +139,7 @@ class CommandProcessor(
             )
         }
 
-        // 5. Persona switching (Hindi/Hinglish & English)
+        // 8. Persona switching (Hindi/Hinglish & English)
         PersonaSwitchDetector.detect(text)?.let { targetPersona ->
             prefs.activePersona = targetPersona
             val reply = if (targetPersona == Persona.FRIDAY) {
@@ -131,7 +154,7 @@ class CommandProcessor(
             )
         }
 
-        // 6. Dual-Agent Discussion trigger
+        // 9. Dual-Agent Discussion trigger
         if (DualAgentOrchestrator.shouldTrigger(text)) {
             return CommandResult(
                 handled = true,
@@ -139,17 +162,17 @@ class CommandProcessor(
             )
         }
 
-        // 7. Persistent Long-Term Memory commands
+        // 10. Persistent Long-Term Memory commands
         handleMemoryCommand(text, lower)?.let { return it }
 
-        // 8. Smart Everyday Features (Notes/Scripts, Expense/Kharcha, To-Do, Habits, Countdowns)
+        // 11. Smart Everyday Features (Notes/Scripts, Expense/Kharcha, To-Do, Habits, Countdowns)
         handleNotesCommand(text, lower)?.let { return it }
         handleExpenseCommand(text, lower)?.let { return it }
         handleTodoCommand(text, lower)?.let { return it }
         handleHabitCommand(text, lower)?.let { return it }
         handleCountdownCommand(lower)?.let { return it }
 
-        // 9. Daily Briefing & Live Weather (Bhopal default)
+        // 12. Daily Briefing & Live Weather (Bhopal default)
         if (lower.contains("briefing") || lower.contains("morning brief") || lower.contains("aaj ka update")) {
             val weather = weatherClient.fetchWeather(prefs.weatherCity)
             val battery = deviceController.getBatteryReport()
@@ -165,42 +188,271 @@ class CommandProcessor(
             return CommandResult(handled = true, reply = report)
         }
 
-        // 10. Live Currency Converter
+        // 13. Live Currency Converter
         handleCurrencyCommand(lower)?.let { return it }
 
-        // 11. Emergency Mode & Google Maps Navigation
+        // 14. Emergency Mode & Google Maps Navigation
         emergencyController.tryHandle(text)?.let { return it }
         mapsNavigator.tryHandle(text)?.let { return it }
 
-        // 12. YouTube (Shorts/Reels, search auto-tap, swipe next/prev) & WhatsApp
+        // 15. Compound Multi-Step Commands BEFORE plain app launch or LLM chat
+        compoundParser.parse(text, prefs.requireWhatsAppSendConfirm)?.let { parsed ->
+            return executeParsedCompound(parsed, onAppTaskExecuting)
+        }
+
+        // 16. YouTube Shorts / Reel swipe & inside-WhatsApp quick typing
         youTubeController.tryHandle(text)?.let { return it }
         whatsAppController.tryHandle(text)?.let {
-            if (it.pendingConfirmation != null) pendingConfirmation = it.pendingConfirmation
+            if (it.pendingConfirmation != null) {
+                ConversationTaskManager.setPendingConfirmation(it.pendingConfirmation)
+            }
             return it
         }
 
-        // 13. Accessibility Screen Automation
+        // 17. Accessibility Screen Automation
         handleAccessibilityCommand(text, lower)?.let {
-            if (it.pendingConfirmation != null) pendingConfirmation = it.pendingConfirmation
+            if (it.pendingConfirmation != null) {
+                ConversationTaskManager.setPendingConfirmation(it.pendingConfirmation)
+            }
             return it
         }
 
-        // 14. Offline Device Controls
+        // 18. Offline Device Controls
         deviceController.tryHandle(text)?.let { return it }
 
-        // 15. Offline Utility Engine (Discount/GST/Math, Clipboard, Password, Coin, Dice, Keep Screen On)
+        // 19. Offline Utility Engine (Discount/GST/Math, Clipboard, Password, Coin, Dice, Keep Screen On)
         utilityEngine.tryHandle(text)?.let { return it }
 
-        // 16. Open App via AppScanner (fuzzy + Devanagari aliases)
+        // 20. Open App via AppScanner (fuzzy + Devanagari aliases)
         handleOpenAppCommand(text, lower)?.let { return it }
 
-        // 17. Fallback to live AI (Modal free backend or user's Groq key) with persistent memories injected
+        // 21. Fallback to live AI (Modal free backend or user's Groq key) with persistent memories injected
         val aiReply = aiRouter.sendMessage(text, activePersona, history)
         return CommandResult(
             handled = true,
             reply = aiReply.text,
             audioBase64 = aiReply.audioBase64
         )
+    }
+
+    private suspend fun handleActiveSlotState(
+        text: String,
+        onAppTaskExecuting: (() -> Unit)?
+    ): CommandResult? {
+        val snap = ConversationTaskManager.snapshot()
+        return when (snap.state) {
+            ConversationTaskState.IDLE -> null
+
+            ConversationTaskState.AWAITING_WA_RECIPIENT -> {
+                val cleanedRecipient = text.trim()
+                if (snap.message.isNotBlank()) {
+                    ConversationTaskManager.clear()
+                    val task = PendingTask(
+                        type = PendingTaskType.WHATSAPP_SEND,
+                        targetPackages = snap.targetPackages.ifEmpty { listOf("com.whatsapp", "com.whatsapp.w4b") },
+                        appDisplayName = "WhatsApp",
+                        recipient = cleanedRecipient,
+                        message = snap.message,
+                        requireSendConfirm = prefs.requireWhatsAppSendConfirm
+                    )
+                    executePendingTaskWithLaunch(task, onAppTaskExecuting)
+                } else {
+                    ConversationTaskManager.setRecipientAndAwaitMessage(cleanedRecipient)
+                    CommandResult(
+                        handled = true,
+                        reply = "$cleanedRecipient ko kya message bhejna hai?",
+                        shouldContinueListening = true,
+                        awaitingSlotInput = true
+                    )
+                }
+            }
+
+            ConversationTaskState.AWAITING_WA_MESSAGE -> {
+                val recipient = snap.recipient
+                val packages = snap.targetPackages.ifEmpty { listOf("com.whatsapp", "com.whatsapp.w4b") }
+                ConversationTaskManager.clear()
+                val task = PendingTask(
+                    type = PendingTaskType.WHATSAPP_SEND,
+                    targetPackages = packages,
+                    appDisplayName = "WhatsApp",
+                    recipient = recipient,
+                    message = text.trim(),
+                    requireSendConfirm = prefs.requireWhatsAppSendConfirm
+                )
+                executePendingTaskWithLaunch(task, onAppTaskExecuting)
+            }
+
+            ConversationTaskState.AWAITING_SEARCH_QUERY -> {
+                val appName = snap.targetAppName.ifBlank { "YouTube" }
+                val packages = snap.targetPackages.ifEmpty { listOf("com.google.android.youtube") }
+                val autoPlay = snap.shouldAutoPlay
+                ConversationTaskManager.clear()
+                val task = PendingTask(
+                    type = PendingTaskType.YOUTUBE_SEARCH_PLAY,
+                    targetPackages = packages,
+                    appDisplayName = appName,
+                    query = text.trim(),
+                    shouldAutoPlay = autoPlay,
+                    shouldSubmit = true
+                )
+                executePendingTaskWithLaunch(task, onAppTaskExecuting)
+            }
+
+            ConversationTaskState.AWAITING_APP_TEXT -> {
+                val appName = snap.targetAppName.ifBlank { "App" }
+                val packages = snap.targetPackages
+                val submit = snap.shouldSubmit
+                ConversationTaskManager.clear()
+                val task = PendingTask(
+                    type = PendingTaskType.UNIVERSAL_APP_INPUT,
+                    targetPackages = packages,
+                    appDisplayName = appName,
+                    query = text.trim(),
+                    shouldSubmit = submit
+                )
+                executePendingTaskWithLaunch(task, onAppTaskExecuting)
+            }
+        }
+    }
+
+    private suspend fun executeParsedCompound(
+        parsed: com.jarvisfriday.app.model.ParsedCompoundCommand,
+        onAppTaskExecuting: (() -> Unit)?
+    ): CommandResult {
+        parsed.pendingTask?.let { task ->
+            return executePendingTaskWithLaunch(task, onAppTaskExecuting)
+        }
+
+        val launched = launchAnyPackage(parsed.targetPackages, parsed.appDisplayName)
+        if (!launched) {
+            ConversationTaskManager.clear()
+            return CommandResult(
+                handled = true,
+                reply = "${parsed.appDisplayName} is phone mein installed nahi mila."
+            )
+        }
+
+        when (parsed.nextSlotState) {
+            ConversationTaskState.AWAITING_WA_RECIPIENT ->
+                ConversationTaskManager.beginWhatsAppRecipient()
+            ConversationTaskState.AWAITING_WA_MESSAGE ->
+                ConversationTaskManager.setRecipientAndAwaitMessage(parsed.partialRecipient)
+            ConversationTaskState.AWAITING_SEARCH_QUERY ->
+                ConversationTaskManager.beginSearchQuery(
+                    parsed.appDisplayName,
+                    parsed.targetPackages,
+                    parsed.shouldAutoPlay
+                )
+            ConversationTaskState.AWAITING_APP_TEXT ->
+                ConversationTaskManager.beginAppText(
+                    parsed.appDisplayName,
+                    parsed.targetPackages,
+                    submit = true
+                )
+            ConversationTaskState.IDLE -> ConversationTaskManager.clear()
+        }
+
+        return CommandResult(
+            handled = true,
+            reply = parsed.promptReply,
+            launchedExternalApp = true,
+            shouldContinueListening = true,
+            awaitingSlotInput = true
+        )
+    }
+
+    private suspend fun executePendingTaskWithLaunch(
+        task: PendingTask,
+        onAppTaskExecuting: (() -> Unit)?
+    ): CommandResult {
+        val acc = JarvisAccessibilityService.instance
+            ?: return CommandResult(
+                handled = true,
+                reply = "Accessibility permission band hai. Settings mein ja kar Jarvis Friday Accessibility ON karo."
+            )
+
+        val currentPkg = acc.currentPackageName.orEmpty()
+        val alreadyInTarget = task.targetPackages.any { currentPkg.equals(it, ignoreCase = true) }
+        if (!alreadyInTarget) {
+            val launched = launchAnyPackage(task.targetPackages, task.appDisplayName)
+            if (!launched) {
+                return CommandResult(
+                    handled = true,
+                    reply = "${task.appDisplayName} is phone mein installed nahi mila."
+                )
+            }
+        }
+
+        onAppTaskExecuting?.invoke()
+
+        val outcome: TaskExecutionOutcome = suspendCancellableCoroutine { cont ->
+            acc.executePendingTask(task) { result ->
+                if (cont.isActive) {
+                    cont.resume(result)
+                }
+            }
+        }
+
+        outcome.pendingConfirmation?.let {
+            ConversationTaskManager.setPendingConfirmation(it)
+        }
+
+        return CommandResult(
+            handled = true,
+            reply = outcome.reply,
+            launchedExternalApp = !alreadyInTarget,
+            pendingConfirmation = outcome.pendingConfirmation,
+            shouldContinueListening = outcome.shouldContinueListening,
+            awaitingSlotInput = outcome.pendingConfirmation != null
+        )
+    }
+
+    private fun launchAnyPackage(packages: List<String>, fallbackName: String): Boolean {
+        for (pkg in packages) {
+            try {
+                val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                    context.startActivity(launch)
+                    return true
+                }
+            } catch (_: Exception) {
+            }
+        }
+        if (fallbackName.isNotBlank()) {
+            return appScanner.launchByName(fallbackName) != null
+        }
+        return false
+    }
+
+    private fun isCancelPhrase(lower: String): Boolean {
+        return lower == "cancel" ||
+            lower == "chhodo" ||
+            lower == "chodo" ||
+            lower == "rehne do" ||
+            lower == "mat karo" ||
+            lower == "band karo" ||
+            lower == "stop" ||
+            lower == "nahi" ||
+            lower == "no"
+    }
+
+    private fun isGlobalQuickCommand(lower: String): Boolean {
+        return lower == "home" ||
+            lower == "back" ||
+            lower == "go back" ||
+            lower == "recents" ||
+            lower == "next" ||
+            lower == "agla" ||
+            lower == "previous" ||
+            lower == "pichla" ||
+            lower.contains("reel next") ||
+            lower.contains("next reel") ||
+            lower.contains("agla reel") ||
+            lower.contains("previous reel") ||
+            lower.contains("pichla reel") ||
+            lower.contains("home screen") ||
+            lower.contains("band karo")
     }
 
     private fun handleMemoryCommand(raw: String, lower: String): CommandResult? {

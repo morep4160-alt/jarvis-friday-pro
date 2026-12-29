@@ -33,8 +33,12 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_BATTERY_ALERTS, value).apply()
 
     var continuousHandsFree: Boolean
-        get() = prefs.getBoolean(KEY_CONTINUOUS_MODE, true)
+        get() = prefs.getBoolean(KEY_CONTINUOUS_MODE, false)
         set(value) = prefs.edit().putBoolean(KEY_CONTINUOUS_MODE, value).apply()
+
+    var requireWhatsAppSendConfirm: Boolean
+        get() = prefs.getBoolean(KEY_WA_SEND_CONFIRM, true)
+        set(value) = prefs.edit().putBoolean(KEY_WA_SEND_CONFIRM, value).apply()
 
     var autoOrbOnAppLaunch: Boolean
         get() = prefs.getBoolean(KEY_AUTO_ORB_LAUNCH, true)
@@ -57,6 +61,7 @@ class AppPreferences(context: Context) {
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         private const val KEY_BATTERY_ALERTS = "battery_alerts"
         private const val KEY_CONTINUOUS_MODE = "continuous_mode"
+        private const val KEY_WA_SEND_CONFIRM = "require_wa_send_confirm"
         private const val KEY_AUTO_ORB_LAUNCH = "auto_orb_launch"
         private const val KEY_LAST_BATTERY_ALERT = "last_battery_alert"
         private const val KEY_WEATHER_CITY = "weather_city"
